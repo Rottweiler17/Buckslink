@@ -8,6 +8,12 @@
 The complete milestone completion report has been archived to:
 👉 [docs/milestone-1-dashboard-completion-report.md](file:///d:/Trading/PipSync/docs/milestone-1-dashboard-completion-report.md)
 
+The independent runtime verification report has been archived to:
+👉 [docs/runtime-verification-report.md](file:///d:/Trading/PipSync/docs/runtime-verification-report.md)
+
+The PostgreSQL live integration success report has been archived to:
+👉 [docs/postgresql-verification-success-report.md](file:///d:/Trading/PipSync/docs/postgresql-verification-success-report.md)
+
 ---
 
 ## Quick Summary

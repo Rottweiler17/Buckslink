@@ -6,8 +6,8 @@ Status meanings: **implemented and tested** = code plus tests actually passing i
 | --- | --- | --- |
 | Fixture source allowlisting | implemented and tested | Fixture/API tests cover enable/disable and refusal of unallowlisted events. |
 | Fixture message deduplication and revisions | implemented and tested | `tests/ingestion.test.ts` and repository/API tests cover the local fixture flow. |
-| PostgreSQL repository code | partially implemented | Migration, transaction logic, and isolated-schema integration suite exist; integration tests have not run because no database is available. |
-| Persistent PostgreSQL observatory | blocked | Requires a provisioned PostgreSQL service and passed integration tests. |
+| PostgreSQL repository code | implemented and tested | Migration 001 applied, schema validated, transactions, concurrency, and restart recovery verified against live local PostgreSQL. |
+| Persistent PostgreSQL observatory | implemented and tested | PostgreSQL service provisioned locally; isolated-schema integration tests verified all 5 tests passing on 127.0.0.1:5432. |
 | Deterministic text signal parser | partially implemented | Supported basic BUY/SELL, limit/stop, SL/TP patterns have unit tests; no complete grammar/context lifecycle. |
 | Signal persistence and revisions | documented only | Schema exists but API/repository do not create/query `signals` or `signal_revisions`. |
 | Context resolution / follow-up proposal | not implemented | Reply reference is stored; no resolver or review model exists. |
