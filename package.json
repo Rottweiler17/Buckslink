@@ -1,0 +1,33 @@
+{
+  "name": "pipsync",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "services/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "tsx --test tests/parser.test.ts tests/ingestion.test.ts tests/config.test.ts tests/api.test.ts tests/dashboard.test.ts",
+    "test:integration": "tsx --test tests/integration/postgres-repository.test.ts",
+    "dev:api": "tsx services/api/src/server.ts",
+    "replay:fixtures": "tsx services/telegram-listener/src/replay.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.1",
+    "@typescript-eslint/eslint-plugin": "8.18.0",
+    "@typescript-eslint/parser": "8.18.0",
+    "eslint": "9.17.0",
+    "tsx": "4.19.2",
+    "typescript": "5.7.2"
+  },
+  "dependencies": {
+    "@types/pg": "^8.11.10",
+    "dotenv": "^16.4.7",
+    "pg": "^8.13.1",
+    "zod": "^3.24.1"
+  }
+}

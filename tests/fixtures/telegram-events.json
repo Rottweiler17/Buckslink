@@ -1,0 +1,5 @@
+[
+  {"kind":"new","sourceTelegramChatId":"10001","telegramMessageId":"1","text":"SELL XAUUSD @ 4185\nSL 4193\nTP1 4178\nTP2 4170","messageAt":"2026-10-22T10:00:00.000Z"},
+  {"kind":"new","sourceTelegramChatId":"99999","telegramMessageId":"2","text":"BUY EURUSD","messageAt":"2026-10-22T10:01:00.000Z"},
+  {"kind":"edit","sourceTelegramChatId":"10001","telegramMessageId":"1","text":"SELL XAUUSD @ 4185\nSL 4193\nTP1 4178","editedAt":"2026-10-22T10:02:00.000Z","messageAt":"2026-10-22T10:00:00.000Z"}
+]
