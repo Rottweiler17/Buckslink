@@ -24,17 +24,23 @@ BucksLink's master specification and `AGENTS.md` prevail over public-reference p
 - Backend data contracts, migrations, filtering, authorization and audit precede dynamic UI. The immediate dashboard work belongs in Phase 1 after the source/message/signal query model exists.
 - Broker, billing, and MCP screens are later product areas; creating a screenshot-like page without the underlying permission/audit behavior is explicitly not parity.
 
+## Current Milestone Status
+
+- **Phase 0 (Proven Persistence Foundation):** Complete. Local PostgreSQL integration verified (`database/migrations/001_initial_schema.sql` and `002_signal_context_and_revisions.sql`).
+- **Phase 1 (Read-Only Observatory & Signal Intelligence - Milestone 2):** Complete. Deterministic signal interpretation, multi-signal context resolution, thread tracking, immutable revisions audit trail, REST signals endpoints, and Next.js "Structured Signals & Threads" observatory surface.
+- **Phase 5 (Simulation & Risk Policy Engine - Milestone 3):** Complete. Deterministic simulation-only position sizing, downward lotStep quantization, fail-closed policy enforcement (SL validity, per-trade ceiling, exposure, daily loss, spread), REST simulation endpoints, and interactive dashboard simulator.
+
 ## Single highest-priority next milestone
 
-**Milestone: Verified PostgreSQL-backed Read-only Observability.**
+**Milestone 4: Identity, Tenancy & Compliance-Gated Ingestion Evaluation.**
 
-Complete the existing persistence path against a disposable PostgreSQL service, persist deterministic signal observations and revisions, and expose them in a real message/signal timeline with truthful health/source states. This is the highest-priority milestone because it closes the gap between the current fixture demonstration and an auditable observatory while preserving the safety boundary.
+Implement multi-user workspace models, role-based authorization (RBAC), session tokens, and security audits before any network exposure. Perform formal legal and platform compliance re-review of Telegram terms of service for any personal account listener or webhook source.
 
 Dependencies:
+1. Verified Milestone 3 deterministic simulation engine (Completed).
+2. Threat model and secret/session management policy.
+3. Formal Telegram compliance review document (`docs/compliance.md`).
 
-1. A disposable PostgreSQL database and a test role that can create/drop schemas.
-2. Successful `npm run test:integration` execution; until that happens PostgreSQL behavior remains unproven.
-3. A migration for persisted parser observations and read query/filter support.
-4. Local-only API configuration and, before remote deployment, authentication/RBAC design.
+Out of scope: live MT5 execution, broker credentials, live trade order placement, and unauthorized Telegram scraping.
 
-Out of scope: real Telegram login, AI/OCR of Telegram content, broker credentials, order routing, MCP write tools, and every execution/billing feature.
+

@@ -4,7 +4,13 @@ import type { AddressInfo } from 'node:net';
 import { createObservatoryApi, createRuntimeRepository } from '../services/api/src/server.js';
 import type { ObservatoryRepository } from '../services/telegram-listener/src/repository.js';
 
-const fixtureConfig = { PIPSYNC_MODE: 'fixture' as const, API_HOST: '127.0.0.1', API_PORT: 3001 };
+const fixtureConfig = {
+  PIPSYNC_MODE: 'fixture' as const,
+  API_HOST: '127.0.0.1',
+  API_PORT: 3001,
+  AUTH_SECRET: 'buckslink-dev-auth-secret-do-not-use-in-production-without-env',
+  AUTH_ENFORCED: false,
+};
 
 async function withApiServer(repository: ObservatoryRepository, run: (baseUrl: string) => Promise<void>): Promise<void> {
   const server = createObservatoryApi(fixtureConfig, repository);
@@ -36,6 +42,8 @@ test('dashboard API contract: handles degraded storage with graceful 503 respons
     upsertSource: async () => { throw new Error('storage offline'); },
     ingest: async () => undefined,
     listMessages: async () => { throw new Error('database connection refused'); },
+    listSignals: async () => { throw new Error('database connection refused'); },
+    getSignal: async () => { throw new Error('database connection refused'); },
     health: async () => false,
     close: async () => undefined,
   };
@@ -78,7 +86,8 @@ test('dashboard API contract: message timeline preserves evidence, revisions, an
     }>;
 
     assert.ok(messages.length >= 1);
-    const first = messages[0];
+    const first = messages.find((m) => m.telegramMessageId === '1')!;
+    assert.ok(first);
     assert.equal(first.telegramMessageId, '1');
     assert.ok(first.content.includes('SELL XAUUSD'));
     assert.equal(first.signal.instrument, 'XAUUSD');

@@ -1,5 +1,77 @@
 [
-  {"kind":"new","sourceTelegramChatId":"10001","telegramMessageId":"1","text":"SELL XAUUSD @ 4185\nSL 4193\nTP1 4178\nTP2 4170","messageAt":"2026-10-22T10:00:00.000Z"},
-  {"kind":"new","sourceTelegramChatId":"99999","telegramMessageId":"2","text":"BUY EURUSD","messageAt":"2026-10-22T10:01:00.000Z"},
-  {"kind":"edit","sourceTelegramChatId":"10001","telegramMessageId":"1","text":"SELL XAUUSD @ 4185\nSL 4193\nTP1 4178","editedAt":"2026-10-22T10:02:00.000Z","messageAt":"2026-10-22T10:00:00.000Z"}
+  {
+    "kind": "new",
+    "sourceTelegramChatId": "10001",
+    "telegramMessageId": "1",
+    "text": "SELL XAUUSD @ 4185\nSL 4193\nTP1 4178\nTP2 4170",
+    "messageAt": "2026-10-22T10:00:00.000Z"
+  },
+  {
+    "kind": "new",
+    "sourceTelegramChatId": "99999",
+    "telegramMessageId": "2",
+    "text": "BUY EURUSD",
+    "messageAt": "2026-10-22T10:01:00.000Z"
+  },
+  {
+    "kind": "edit",
+    "sourceTelegramChatId": "10001",
+    "telegramMessageId": "1",
+    "text": "SELL XAUUSD @ 4185\nSL 4193\nTP1 4178",
+    "editedAt": "2026-10-22T10:02:00.000Z",
+    "messageAt": "2026-10-22T10:00:00.000Z"
+  },
+  {
+    "kind": "new",
+    "sourceTelegramChatId": "10001",
+    "telegramMessageId": "3",
+    "replyToTelegramMessageId": "1",
+    "text": "MOVE SL TO BREAKEVEN",
+    "messageAt": "2026-10-22T10:15:00.000Z"
+  },
+  {
+    "kind": "new",
+    "sourceTelegramChatId": "10001",
+    "telegramMessageId": "4",
+    "replyToTelegramMessageId": "1",
+    "text": "CLOSE 50%",
+    "messageAt": "2026-10-22T10:20:00.000Z"
+  },
+  {
+    "kind": "new",
+    "sourceTelegramChatId": "10001",
+    "telegramMessageId": "5",
+    "text": "BUY LIMIT EURUSD @ 1.0500\nSL 1.0450\nTP 1.0600",
+    "messageAt": "2026-10-22T10:25:00.000Z"
+  },
+  {
+    "kind": "new",
+    "sourceTelegramChatId": "10001",
+    "telegramMessageId": "6",
+    "replyToTelegramMessageId": "5",
+    "text": "CANCEL PENDING ORDER",
+    "messageAt": "2026-10-22T10:28:00.000Z"
+  },
+  {
+    "kind": "new",
+    "sourceTelegramChatId": "10001",
+    "telegramMessageId": "7",
+    "text": "BUY XAUUSD 2340-2342\nSL 2330\nTP1 2350\nTP2 2360\nTP3 OPEN",
+    "messageAt": "2026-10-22T10:30:00.000Z"
+  },
+  {
+    "kind": "new",
+    "sourceTelegramChatId": "10001",
+    "telegramMessageId": "8",
+    "text": "BUY OR SELL US30",
+    "messageAt": "2026-10-22T10:32:00.000Z"
+  },
+  {
+    "kind": "new",
+    "sourceTelegramChatId": "10001",
+    "telegramMessageId": "9",
+    "replyToTelegramMessageId": "1",
+    "text": "CLOSE NOW",
+    "messageAt": "2026-10-22T10:35:00.000Z"
+  }
 ]

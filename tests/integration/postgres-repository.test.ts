@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -6,10 +7,10 @@ import assert from 'node:assert/strict';
 import { Pool } from 'pg';
 import { PostgresObservatoryRepository } from '../../services/telegram-listener/src/postgres-repository.js';
 
-const testDatabaseUrl = process.env.PIPSYNC_TEST_DATABASE_URL;
+const testDatabaseUrl = process.env.PIPSYNC_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 
 if (!testDatabaseUrl) {
-  test('PostgreSQL repository integration tests require PIPSYNC_TEST_DATABASE_URL', { skip: 'No disposable PostgreSQL database configured.' }, () => {});
+  test('PostgreSQL repository integration tests require PIPSYNC_TEST_DATABASE_URL or DATABASE_URL', { skip: 'No disposable PostgreSQL database configured.' }, () => {});
 } else {
   const schema = `pipsync_it_${randomUUID().replaceAll('-', '')}`;
   const quotedSchema = `"${schema}"`;
@@ -21,9 +22,17 @@ if (!testDatabaseUrl) {
   before(async () => {
     admin = new Pool({ connectionString: testDatabaseUrl });
     await admin.query(`CREATE SCHEMA ${quotedSchema}`);
-    const migration = await readFile(resolve(process.cwd(), 'database/migrations/001_initial_observatory.sql'), 'utf8');
+    const migration1 = await readFile(resolve(process.cwd(), 'database/migrations/001_initial_observatory.sql'), 'utf8');
+    const migration2 = await readFile(resolve(process.cwd(), 'database/migrations/002_signal_context_and_revisions.sql'), 'utf8');
+    const migration3 = await readFile(resolve(process.cwd(), 'database/migrations/003_workspaces_and_rbac.sql'), 'utf8');
+    const migration4 = await readFile(resolve(process.cwd(), 'database/migrations/004_telegram_connections_and_channels.sql'), 'utf8');
+    const migration5 = await readFile(resolve(process.cwd(), 'database/migrations/005_telegram_connection_attempt_count.sql'), 'utf8');
     await admin.query(`SET search_path TO ${quotedSchema}`);
-    await admin.query(migration);
+    await admin.query(migration1);
+    await admin.query(migration2);
+    await admin.query(migration3);
+    await admin.query(migration4);
+    await admin.query(migration5);
     repository = new PostgresObservatoryRepository(testDatabaseUrl, schema);
   });
   after(async () => {
@@ -32,12 +41,19 @@ if (!testDatabaseUrl) {
     await admin.end();
   });
 
-  test('enforces source allowlisting and persists a message', async () => {
+  test('enforces source allowlisting and persists a message and initial signal', async () => {
     assert.equal(await repository.ingest(firstEvent), undefined);
     await repository.upsertSource(source);
     const result = await repository.ingest(firstEvent);
     assert.equal(result?.operation, 'inserted');
     assert.equal((await repository.listMessages(10)).length, 1);
+
+    const signals = await repository.listSignals(10);
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0].instrument, 'XAUUSD');
+    assert.equal(signals[0].direction, 'SELL');
+    assert.equal(signals[0].version, 1);
+    assert.equal(signals[0].revisions?.length, 1);
   });
 
   test('deduplicates new and repeated edit events without adding revisions', async () => {
@@ -48,6 +64,10 @@ if (!testDatabaseUrl) {
     assert.equal((await repository.ingest(edit))?.operation, 'duplicate');
     const count = await admin.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM ${quotedSchema}.message_revisions`);
     assert.equal(count.rows[0].count, '2');
+
+    const signals = await repository.listSignals(10);
+    assert.equal(signals[0].version, 2);
+    assert.equal(signals[0].stopLoss, '4193.00000000');
   });
 
   test('serializes concurrent edits and lists newest message only once', async () => {
@@ -61,6 +81,29 @@ if (!testDatabaseUrl) {
     assert.deepEqual(revisions.rows.map((row) => row.revision_number), [1, 2, 3, 4]);
   });
 
+  test('applies follow-up reply action (BREAKEVEN) and records signal revision', async () => {
+    const replyEvent = {
+      kind: 'new' as const,
+      sourceTelegramChatId: source.telegramChatId,
+      telegramMessageId: '10',
+      replyToTelegramMessageId: firstEvent.telegramMessageId,
+      text: 'MOVE SL TO BREAKEVEN',
+      messageAt: '2026-10-22T10:10:00.000Z',
+    };
+    const replyResult = await repository.ingest(replyEvent);
+    assert.equal(replyResult?.operation, 'inserted');
+
+    const signals = await repository.listSignals(1);
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0].lifecycleStatus, 'MODIFIED');
+    assert.equal(signals[0].lastActionType, 'BREAKEVEN');
+    assert.ok(signals[0].relatedMessageIds.includes('10'));
+
+    const signalDetail = await repository.getSignal(signals[0].id);
+    assert.ok(signalDetail);
+    assert.ok(signalDetail.revisions!.length >= 2);
+  });
+
   test('rolls back a failed write transaction', async () => {
     await assert.rejects(repository.ingest({ ...firstEvent, telegramMessageId: '2', messageAt: 'not-a-timestamp' }));
     const messageCount = await admin.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM ${quotedSchema}.telegram_messages WHERE telegram_message_id = 2`);
@@ -71,8 +114,334 @@ if (!testDatabaseUrl) {
     const restarted = new PostgresObservatoryRepository(testDatabaseUrl, schema);
     try {
       const messages = await restarted.listMessages(10);
-      assert.equal(messages.length, 1);
-      assert.equal(messages[0].telegramMessageId, '1');
+      assert.ok(messages.length >= 1);
+      const signals = await restarted.listSignals(10);
+      assert.equal(signals.length, 1);
+      assert.equal(signals[0].instrument, 'XAUUSD');
+      assert.equal(signals[0].lifecycleStatus, 'MODIFIED');
+      assert.ok(signals[0].revisions!.length >= 2);
     } finally { await restarted.close(); }
   });
+
+  test('handles out-of-order stale edits without regressing state in PostgreSQL', async () => {
+    // Current revision on message 1 is at 10:03:00.000Z
+    const staleEdit = {
+      ...firstEvent,
+      kind: 'edit' as const,
+      text: 'SELL XAUUSD @ 4185\nSTALE CONTENT',
+      editedAt: '2026-10-22T10:01:30.000Z', // older than the latest edit at 10:03
+    };
+    const res = await repository.ingest(staleEdit);
+    assert.equal(res?.operation, 'duplicate');
+    const messages = await repository.listMessages(5);
+    const msg1 = messages.find((m) => m.telegramMessageId === '1');
+    assert.ok(!msg1?.content?.includes('STALE CONTENT'));
+  });
+
+  test('flags ambiguous update when multiple same-instrument signals exist without reply-to in PostgreSQL', async () => {
+    // Create second active signal on XAUUSD
+    await repository.ingest({
+      kind: 'new',
+      sourceTelegramChatId: source.telegramChatId,
+      telegramMessageId: '100',
+      text: 'BUY NOW XAUUSD 2340 SL 2330 TP 2360',
+      messageAt: '2026-10-22T11:00:00.000Z',
+    });
+
+    // Send action update without reply-to
+    const actionRes = await repository.ingest({
+      kind: 'new',
+      sourceTelegramChatId: source.telegramChatId,
+      telegramMessageId: '101',
+      text: 'CLOSE NOW',
+      messageAt: '2026-10-22T11:05:00.000Z',
+    });
+
+    assert.equal(actionRes?.operation, 'inserted');
+    assert.equal(actionRes?.signal, undefined); // Signal is not updated because ambiguous
+
+    // Verify both signals are still unclosed
+    const signals = await repository.listSignals(10);
+    const sig100 = signals.find((s) => s.rootTelegramMessageId === '100');
+    assert.equal(sig100?.lifecycleStatus, 'ACTIVE');
+  });
+
+  test('rejects actions on terminal signals in PostgreSQL', async () => {
+    // Close signal 100 explicitly via reply
+    const closeRes = await repository.ingest({
+      kind: 'new',
+      sourceTelegramChatId: source.telegramChatId,
+      telegramMessageId: '102',
+      replyToTelegramMessageId: '100',
+      text: 'CLOSE NOW',
+      messageAt: '2026-10-22T11:10:00.000Z',
+    });
+    assert.equal(closeRes?.signal?.lifecycleStatus, 'CLOSED');
+
+    // Attempt second close on already CLOSED signal
+    const secondClose = await repository.ingest({
+      kind: 'new',
+      sourceTelegramChatId: source.telegramChatId,
+      telegramMessageId: '103',
+      replyToTelegramMessageId: '100',
+      text: 'CLOSE NOW',
+      messageAt: '2026-10-22T11:15:00.000Z',
+    });
+    assert.equal(secondClose?.signal, undefined);
+
+    const sig = await repository.getSignal(closeRes!.signal!.id);
+    assert.equal(sig?.lifecycleStatus, 'CLOSED');
+    assert.equal(sig?.version, 2); // Version remains 2
+  });
+
+  test('verifies seeded default workspace, admin user, and session persistence in PostgreSQL', async () => {
+    const ws = await repository.getWorkspaceBySlug('default');
+    assert.ok(ws, 'Default workspace must exist in PostgreSQL');
+    assert.equal(ws.slug, 'default');
+
+    const adminUser = await repository.getUserByEmail('admin@buckslink.local');
+    assert.ok(adminUser, 'Admin user must exist in PostgreSQL');
+    assert.equal(adminUser.email, 'admin@buckslink.local');
+    assert.ok(adminUser.passwordHash.startsWith('scrypt$'), 'Admin password hash must be scrypt format');
+
+    const memberships = await repository.listWorkspacesForUser(adminUser.id);
+    assert.equal(memberships.length, 1);
+    assert.equal(memberships[0].role, 'ADMIN');
+
+    // Create and revoke a session
+    const sessionId = randomUUID();
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+    await repository.createSession({
+      id: sessionId,
+      userId: adminUser.id,
+      workspaceId: ws.id,
+      role: 'ADMIN',
+      expiresAt,
+      createdAt: now,
+    });
+
+    const activeSession = await repository.getSession(sessionId);
+    assert.ok(activeSession);
+    assert.equal(activeSession.userId, adminUser.id);
+    assert.equal(activeSession.revokedAt, undefined);
+
+    const revoked = await repository.revokeSession(sessionId);
+    assert.equal(revoked, true);
+    const postRevocation = await repository.getSession(sessionId);
+    assert.ok(postRevocation?.revokedAt, 'Session must reflect revocation timestamp');
+  });
+
+  test('persists password updates and revokes all active sessions for user in PostgreSQL', async () => {
+    const user = await repository.getUserByEmail('admin@buckslink.local');
+    assert.ok(user);
+
+    const ws = await repository.getWorkspaceBySlug('default');
+    assert.ok(ws);
+    const session1Id = randomUUID();
+    const session2Id = randomUUID();
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+    await repository.createSession({ id: session1Id, userId: user.id, workspaceId: ws.id, role: 'ADMIN', expiresAt, createdAt: now });
+    await repository.createSession({ id: session2Id, userId: user.id, workspaceId: ws.id, role: 'ADMIN', expiresAt, createdAt: now });
+
+    assert.equal((await repository.getSession(session1Id))?.revokedAt, undefined);
+    assert.equal((await repository.getSession(session2Id))?.revokedAt, undefined);
+
+    const newHash = 'scrypt$dummysalt$newderivedkeyhash123456';
+    await repository.updateUserPassword!(user.id, newHash);
+    const updatedUser = await repository.getUserWithPasswordById!(user.id);
+    assert.equal(updatedUser?.passwordHash, newHash);
+
+    await repository.revokeAllUserSessions!(user.id);
+    assert.ok((await repository.getSession(session1Id))?.revokedAt);
+    assert.ok((await repository.getSession(session2Id))?.revokedAt);
+  });
+
+  test('enforces PostgreSQL connection state and chk_connected_requires_session constraint', async () => {
+    const ws = await repository.getWorkspaceBySlug('default');
+    assert.ok(ws);
+
+    // 1. Pending connection without session succeeds
+    const pending = await repository.upsertConnection!({
+      workspaceId: ws.id,
+      phoneNumber: '+12025550199',
+      status: 'PENDING_AUTH',
+      flowStateEncrypted: 'v1:mock_flow_state',
+      flowExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+    });
+    assert.equal(pending.status, 'PENDING_AUTH');
+    assert.equal(pending.sessionEncrypted, undefined);
+
+    // 2. Attempting to set status = 'CONNECTED' with null session_encrypted must fail DB constraint
+    await assert.rejects(
+      async () => {
+        await repository.upsertConnection!({
+          workspaceId: ws.id,
+          phoneNumber: '+12025550199',
+          status: 'CONNECTED',
+          sessionEncrypted: undefined,
+        });
+      },
+      /chk_connected_requires_session/
+    );
+
+    // 3. Setting status = 'CONNECTED' with session succeeds
+    const connected = await repository.upsertConnection!({
+      workspaceId: ws.id,
+      phoneNumber: '+12025550199',
+      telegramUserId: '888777666',
+      firstName: 'IntegrationTester',
+      status: 'CONNECTED',
+      sessionEncrypted: 'v1:mock_encrypted_session_payload',
+    });
+    assert.equal(connected.status, 'CONNECTED');
+    assert.equal(connected.firstName, 'IntegrationTester');
+    assert.equal(connected.telegramUserId, '888777666');
+
+    // 4. Reading connection from PostgreSQL returns saved record
+    const retrieved = await repository.getConnection!(ws.id);
+    assert.equal(retrieved?.status, 'CONNECTED');
+    assert.equal(retrieved?.phoneNumber, '+12025550199');
+  });
+
+  test('persists discovered channels and allows allowlisting into telegram_sources', async () => {
+    const ws = await repository.getWorkspaceBySlug('default');
+    assert.ok(ws);
+
+    const channels = await repository.saveDiscoveredChannels!(ws.id, [
+      {
+        telegramChatId: '80001',
+        title: 'PG Integration Channel',
+        chatType: 'channel',
+        username: 'pg_channel',
+        isCreator: true,
+        isAdmin: true,
+        canSendMessages: true,
+        participantsCount: 500,
+      },
+      {
+        telegramChatId: '80002',
+        title: 'PG VIP Traders Supergroup',
+        chatType: 'supergroup',
+        username: 'pg_vip_supergroup',
+        isCreator: false,
+        isAdmin: false,
+        canSendMessages: true,
+        participantsCount: 120,
+      },
+    ]);
+    assert.equal(channels.length, 2);
+
+    // Select channel 80001
+    const selected = await repository.selectChannel!(ws.id, '80001', true);
+    assert.equal(selected.isSelected, true);
+
+    // Verify source exists in telegram_sources
+    const source = await repository.getSource!('80001', ws.id);
+    assert.ok(source);
+    assert.equal(source.enabled, true);
+    assert.equal(source.displayTitle, 'PG Integration Channel');
+
+    // Deselect channel 80001
+    const deselected = await repository.selectChannel!(ws.id, '80001', false);
+    assert.equal(deselected.isSelected, false);
+    const updatedSource = await repository.getSource!('80001', ws.id);
+    assert.equal(updatedSource?.enabled, false);
+  });
+
+  test('avoids cross-workspace source collision with composite unique constraint in PostgreSQL', async () => {
+    const defaultWs = await repository.getWorkspaceBySlug('default');
+    assert.ok(defaultWs);
+
+    // Create a second workspace in PostgreSQL
+    const secondaryWsId = randomUUID();
+    await admin.query(
+      `INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`,
+      [secondaryWsId, 'secondary-ws', 'Secondary Tenant Workspace']
+    );
+
+    const sharedChatId = '999000111';
+
+    // Workspace A allowlists sharedChatId
+    const sourceA = await repository.upsertSource(
+      { telegramChatId: sharedChatId, displayTitle: 'Source in WS A', enabled: true },
+      defaultWs.id
+    );
+    assert.equal(sourceA.workspaceId, defaultWs.id);
+    assert.equal(sourceA.enabled, true);
+
+    // Workspace B allowlists the EXACT same sharedChatId
+    const sourceB = await repository.upsertSource(
+      { telegramChatId: sharedChatId, displayTitle: 'Source in WS B', enabled: true },
+      secondaryWsId
+    );
+    assert.equal(sourceB.workspaceId, secondaryWsId);
+    assert.equal(sourceB.enabled, true);
+    assert.notEqual(sourceA.id, sourceB.id);
+
+    // Disable in Workspace B
+    await repository.upsertSource(
+      { telegramChatId: sharedChatId, displayTitle: 'Source in WS B (Disabled)', enabled: false },
+      secondaryWsId
+    );
+
+    // Verify Workspace A remains unaffected and enabled
+    const checkA = await repository.getSource!(sharedChatId, defaultWs.id);
+    assert.equal(checkA?.enabled, true);
+    assert.equal(checkA?.workspaceId, defaultWs.id);
+
+    // Verify Workspace B is disabled
+    const checkB = await repository.getSource!(sharedChatId, secondaryWsId);
+    assert.equal(checkB?.enabled, false);
+    assert.equal(checkB?.workspaceId, secondaryWsId);
+  });
+
+  test('persists attempt_count and atomically invalidates flow at 5 attempts in PostgreSQL', async () => {
+    const ws = await repository.getWorkspaceBySlug('default');
+    assert.ok(ws);
+
+    // 1. Create a pending connection
+    await repository.upsertConnection!({
+      workspaceId: ws.id,
+      phoneNumber: '+12025550999',
+      status: 'PENDING_AUTH',
+      flowStateEncrypted: 'v1:mock_pending_flow_state',
+      flowExpiresAt: new Date(Date.now() + 600_000).toISOString(),
+      attemptCount: 0,
+    });
+
+    // 2. Increment attempts from 1 to 4
+    for (let i = 1; i <= 4; i++) {
+      const res = await repository.incrementConnectionAttempts!(ws.id, 5);
+      assert.equal(res.attemptCount, i);
+      assert.equal(res.invalidated, false);
+      const conn = await repository.getConnection!(ws.id);
+      assert.equal(conn?.attemptCount, i);
+      assert.equal(conn?.status, 'PENDING_AUTH');
+      assert.ok(conn?.flowStateEncrypted);
+    }
+
+    // 3. Simulate process restart by creating a new repository instance
+    const restartedRepo = new PostgresObservatoryRepository(testDatabaseUrl, schema);
+    try {
+      const preCheck = await restartedRepo.getConnection!(ws.id);
+      assert.equal(preCheck?.attemptCount, 4);
+
+      // 4. Fifth attempt via restarted repository must invalidate flow
+      const fifthRes = await restartedRepo.incrementConnectionAttempts!(ws.id, 5);
+      assert.equal(fifthRes.attemptCount, 5);
+      assert.equal(fifthRes.invalidated, true);
+
+      const postConn = await restartedRepo.getConnection!(ws.id);
+      assert.equal(postConn?.status, 'ERROR');
+      assert.equal(postConn?.flowStateEncrypted, undefined);
+      assert.equal(postConn?.attemptCount, 5);
+      assert.match(postConn?.errorMessage || '', /Too many failed verification attempts/);
+    } finally {
+      await restartedRepo.close();
+    }
+  });
 }
+
+

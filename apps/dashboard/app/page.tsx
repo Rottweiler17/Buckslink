@@ -2,17 +2,88 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 
+interface PriceRange {
+  min: string;
+  max: string;
+}
+
+interface EntrySpecification {
+  type: 'MARKET' | 'LIMIT' | 'STOP' | 'RANGE' | 'UNKNOWN';
+  price?: string;
+  range?: PriceRange;
+}
+
+interface SignalAction {
+  type: 'ENTRY' | 'MODIFY_SL' | 'MODIFY_TP' | 'BREAKEVEN' | 'PARTIAL_CLOSE' | 'CLOSE' | 'CANCEL' | 'STATUS_UPDATE';
+  parameters?: {
+    price?: string;
+    percentage?: number;
+    targetIndex?: number;
+    explanation?: string;
+  };
+}
+
 interface SignalObservation {
   schemaVersion: 1;
   classification: 'OBSERVED' | 'UNCLASSIFIED' | 'AMBIGUOUS';
   instrument?: string;
   direction?: 'BUY' | 'SELL';
-  entry: { type: 'MARKET' | 'LIMIT' | 'STOP' | 'UNKNOWN'; price?: string };
+  entry: EntrySpecification;
   stopLoss?: string;
   takeProfits: string[];
+  action?: SignalAction;
   warnings: string[];
   parsingMethod: 'deterministic-v1';
   evidence: { telegramMessageId: string; spans: string[] };
+  ambiguityReasons?: string[];
+}
+
+interface SignalRevisionRecord {
+  id: string;
+  signalId: string;
+  revisionNumber: number;
+  sourceMessageId: string;
+  telegramMessageId: string;
+  actionType: string;
+  structuredInterpretation: SignalObservation;
+  uncertainty: {
+    warnings: string[];
+    ambiguityReasons?: string[];
+  };
+  explanation: string;
+  createdAt: string;
+}
+
+interface RiskEvaluationDisplay {
+  decision: 'ACCEPTED' | 'REJECTED' | 'FLAGGED_FOR_REVIEW';
+  hypotheticalPositionSizeLots: number;
+  effectiveEntryPrice: number;
+  stopLossPrice: number;
+  slDistancePoints: number;
+  slDistancePips: number;
+  cashRiskAtStake: number;
+  riskPercentageOfBalance: number;
+  rejectionReasons: string[];
+  warnings: string[];
+}
+
+interface StoredSignal {
+  id: string;
+  sourceId: string;
+  rootMessageId: string;
+  rootTelegramMessageId: string;
+  instrument?: string;
+  direction?: 'BUY' | 'SELL';
+  entrySpecification: EntrySpecification;
+  stopLoss?: string;
+  takeProfitLevels: string[];
+  lifecycleStatus: 'OBSERVED' | 'ACTIVE' | 'MODIFIED' | 'CLOSED' | 'CANCELLED' | 'AMBIGUOUS' | 'UNCLASSIFIED';
+  version: number;
+  lastActionType: string;
+  createdAt: string;
+  updatedAt: string;
+  relatedMessageIds: string[];
+  revisions?: SignalRevisionRecord[];
 }
 
 interface StoredMessage {
@@ -44,6 +115,33 @@ interface SourceRecord {
   updatedAt?: string;
 }
 
+interface TelegramConnectionSummary {
+  workspaceId: string;
+  status: 'PENDING_AUTH' | 'REQUIRES_2FA' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR';
+  phoneNumber?: string;
+  telegramUserId?: string;
+  firstName?: string;
+  username?: string;
+  flowExpiresAt?: string;
+  errorMessage?: string;
+  updatedAt: string;
+}
+
+interface DiscoveredChannel {
+  id: string;
+  workspaceId: string;
+  telegramChatId: string;
+  title: string;
+  chatType: 'channel' | 'supergroup' | 'group';
+  username?: string;
+  isCreator: boolean;
+  isAdmin: boolean;
+  canSendMessages: boolean;
+  participantsCount?: number;
+  isSelected: boolean;
+  discoveredAt: string;
+}
+
 const DEFAULT_SOURCES: SourceRecord[] = [
   { telegramChatId: '10001', displayTitle: 'Synthetic Signal Channel (Fixture)', enabled: true },
   { telegramChatId: '99999', displayTitle: 'Unallowlisted Test Group (Blocked)', enabled: false },
@@ -52,17 +150,31 @@ const DEFAULT_SOURCES: SourceRecord[] = [
 export default function ObservatoryDashboard() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [messages, setMessages] = useState<StoredMessage[]>([]);
+  const [signals, setSignals] = useState<StoredSignal[]>([]);
+  const [expandedSignalId, setExpandedSignalId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   // Filters & Controls
-  const [activeTab, setActiveTab] = useState<'timeline' | 'sources' | 'trading_hub' | 'policy'>('timeline');
+  const [activeTab, setActiveTab] = useState<'signals' | 'timeline' | 'sources' | 'telegram' | 'trading_hub' | 'policy'>('signals');
   const [directionFilter, setDirectionFilter] = useState<'ALL' | 'BUY' | 'SELL' | 'WARNINGS'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [limit, setLimit] = useState(50);
   const [autoRefresh, setAutoRefresh] = useState(false);
+
+  // Telegram Connection & Channel Discovery State (Milestone 5A)
+  const [telegramConn, setTelegramConn] = useState<TelegramConnectionSummary | null>(null);
+  const [discoveredChannels, setDiscoveredChannels] = useState<DiscoveredChannel[]>([]);
+  const [channelSearch, setChannelSearch] = useState('');
+  const [channelTypeFilter, setChannelTypeFilter] = useState<'ALL' | 'channel' | 'supergroup' | 'group'>('ALL');
+  const [tgPhone, setTgPhone] = useState('');
+  const [tgCode, setTgCode] = useState('');
+  const [tgPassword, setTgPassword] = useState('');
+  const [tgAuthLoading, setTgAuthLoading] = useState(false);
+  const [tgFeedback, setTgFeedback] = useState<{ message: string; isError: boolean } | null>(null);
+  const [isSyncingChannels, setIsSyncingChannels] = useState(false);
 
   // Source Allowlist Form State
   const [sourceChatId, setSourceChatId] = useState('');
@@ -70,16 +182,63 @@ export default function ObservatoryDashboard() {
   const [sourceEnabled, setSourceEnabled] = useState(true);
   const [sourceFeedback, setSourceFeedback] = useState<{ message: string; isError: boolean } | null>(null);
   const [knownSources, setKnownSources] = useState<SourceRecord[]>(DEFAULT_SOURCES);
+  const [simulationResults, setSimulationResults] = useState<Record<string, RiskEvaluationDisplay>>({});
+  const [simulatingId, setSimulatingId] = useState<string | null>(null);
+
+  const handleSimulateRisk = async (sig: StoredSignal) => {
+    if (!sig.instrument || !sig.direction) return;
+    setSimulatingId(sig.id);
+    try {
+      const res = await fetch('/api/simulation/evaluate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          instrument: sig.instrument,
+          direction: sig.direction,
+          entrySpecification: sig.entrySpecification,
+          stopLoss: sig.stopLoss,
+          takeProfitLevels: sig.takeProfitLevels,
+          accountConfig: {
+            accountId: 'sim-demo-account',
+            currency: 'USD',
+            balance: 10000,
+            equity: 10000,
+            riskPerTrade: { mode: 'PERCENTAGE', value: 1.0 },
+            maxRiskPerTradePercent: 2.0,
+            maxOpenPositions: 5,
+            currentOpenPositionsCount: 1,
+            maxTotalExposureLots: 10.0,
+            currentTotalExposureLots: 0.5,
+            maxDailyLoss: { mode: 'PERCENTAGE', value: 4.0 },
+            dailyRealizedLoss: 50,
+            maxAllowedSpreadPips: 3.0,
+            slippageTolerancePips: 1.0,
+          },
+          marketContext: {
+            currentSpreadPips: 1.5,
+            estimatedSlippagePips: 0.2,
+          },
+        }),
+      });
+      const data = await res.json();
+      setSimulationResults((prev) => ({ ...prev, [sig.id]: data }));
+    } catch (err: unknown) {
+      console.error('Simulation error:', err);
+    } finally {
+      setSimulatingId(null);
+    }
+  };
 
   const fetchData = useCallback(async (isSilent = false) => {
     if (!isSilent) setRefreshing(true);
     setError(null);
 
     try {
-      // Fetch health and messages in parallel
-      const [healthRes, messagesRes] = await Promise.all([
+      // Fetch health, messages, and signals in parallel
+      const [healthRes, messagesRes, signalsRes] = await Promise.all([
         fetch('/api/health'),
         fetch(`/api/messages?limit=${limit}`),
+        fetch(`/api/signals?limit=${limit}`),
       ]);
 
       const healthData: HealthResponse = await healthRes.json();
@@ -92,7 +251,38 @@ export default function ObservatoryDashboard() {
 
       const messagesData: StoredMessage[] = await messagesRes.json();
       setMessages(messagesData);
+
+      if (signalsRes.ok) {
+        const signalsData: StoredSignal[] = await signalsRes.json();
+        setSignals(signalsData);
+      }
+
       setLastUpdated(new Date());
+
+      // Fetch Telegram connection & discovered channels & persistent sources
+      try {
+        const [connRes, chanRes, sourcesRes] = await Promise.all([
+          fetch('/api/telegram/connection'),
+          fetch('/api/telegram/channels'),
+          fetch('/api/sources'),
+        ]);
+        if (connRes.ok) {
+          const connData = await connRes.json();
+          setTelegramConn(connData);
+        }
+        if (chanRes.ok) {
+          const chanData = await chanRes.json();
+          setDiscoveredChannels(chanData.channels || []);
+        }
+        if (sourcesRes.ok) {
+          const srcData = await sourcesRes.json();
+          if (Array.isArray(srcData) && srcData.length > 0) {
+            setKnownSources(srcData);
+          }
+        }
+      } catch {
+        // Soft fail
+      }
 
       // Track known source IDs from messages
       if (messagesData.length > 0) {
@@ -197,6 +387,139 @@ export default function ObservatoryDashboard() {
       });
     }
   };
+
+  const handleTgSendCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTgFeedback(null);
+    setTgAuthLoading(true);
+    try {
+      const res = await fetch('/api/telegram/auth/send-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phoneNumber: tgPhone.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || data.error || 'Failed to send confirmation code.');
+      setTgFeedback({ message: 'Confirmation code sent via Telegram! Please enter it below.', isError: false });
+      setTelegramConn({
+        workspaceId: '',
+        status: 'PENDING_AUTH',
+        phoneNumber: tgPhone.trim(),
+        flowExpiresAt: data.flowExpiresAt,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err: unknown) {
+      setTgFeedback({ message: err instanceof Error ? err.message : 'Send code failed', isError: true });
+    } finally {
+      setTgAuthLoading(false);
+    }
+  };
+
+  const handleTgSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTgFeedback(null);
+    setTgAuthLoading(true);
+    try {
+      const res = await fetch('/api/telegram/auth/sign-in', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: tgCode.trim(),
+          ...(tgPassword ? { password: tgPassword } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || data.error || 'Sign in failed.');
+      if (data.status === 'REQUIRES_2FA') {
+        setTgFeedback({ message: 'Two-step verification active on this Telegram account. Please enter your 2FA password.', isError: false });
+        setTelegramConn((prev) => prev ? { ...prev, status: 'REQUIRES_2FA' } : null);
+      } else if (data.status === 'CONNECTED') {
+        setTgFeedback({ message: 'Telegram account successfully connected! Fetching accessible channels...', isError: false });
+        setTelegramConn(data.connection || null);
+        setTgCode('');
+        setTgPassword('');
+        void handleSyncChannels();
+      }
+    } catch (err: unknown) {
+      setTgFeedback({ message: err instanceof Error ? err.message : 'Sign in failed', isError: true });
+    } finally {
+      setTgAuthLoading(false);
+    }
+  };
+
+  const handleTgDisconnect = async () => {
+    if (typeof window !== 'undefined' && !window.confirm('Are you sure you want to disconnect this Telegram account?')) return;
+    setTgFeedback(null);
+    try {
+      const res = await fetch('/api/telegram/connection/disconnect', { method: 'POST' });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to disconnect account.');
+      }
+      setTelegramConn({
+        workspaceId: '',
+        status: 'DISCONNECTED',
+        updatedAt: new Date().toISOString(),
+      });
+      setTgFeedback({ message: 'Telegram account disconnected.', isError: false });
+    } catch (err: unknown) {
+      setTgFeedback({ message: err instanceof Error ? err.message : 'Disconnect failed', isError: true });
+    }
+  };
+
+  const handleSyncChannels = async () => {
+    setIsSyncingChannels(true);
+    setTgFeedback(null);
+    try {
+      const res = await fetch('/api/telegram/channels/sync', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || data.error || 'Failed to synchronize channel directory.');
+      setDiscoveredChannels(data.channels || []);
+      setTgFeedback({ message: `Synchronized ${data.syncedCount || 0} channels and groups successfully.`, isError: false });
+    } catch (err: unknown) {
+      setTgFeedback({ message: err instanceof Error ? err.message : 'Channel sync failed', isError: true });
+    } finally {
+      setIsSyncingChannels(false);
+    }
+  };
+
+  const handleToggleChannel = async (telegramChatId: string, currentSelected: boolean) => {
+    const nextSelected = !currentSelected;
+    setDiscoveredChannels((prev) =>
+      prev.map((c) => (c.telegramChatId === telegramChatId ? { ...c, isSelected: nextSelected } : c))
+    );
+    try {
+      const res = await fetch('/api/telegram/channels/select', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ telegramChatId, selected: nextSelected }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to update selection');
+      }
+      fetchData(true);
+    } catch (err: unknown) {
+      setDiscoveredChannels((prev) =>
+        prev.map((c) => (c.telegramChatId === telegramChatId ? { ...c, isSelected: currentSelected } : c))
+      );
+      setTgFeedback({ message: err instanceof Error ? err.message : 'Failed to update selection', isError: true });
+    }
+  };
+
+  const filteredDiscoveredChannels = useMemo(() => {
+    return discoveredChannels.filter((c) => {
+      if (channelTypeFilter !== 'ALL' && c.chatType !== channelTypeFilter) return false;
+      if (channelSearch.trim()) {
+        const query = channelSearch.toLowerCase().trim();
+        const titleMatch = c.title.toLowerCase().includes(query);
+        const userMatch = c.username ? c.username.toLowerCase().includes(query) : false;
+        const idMatch = c.telegramChatId.includes(query);
+        if (!titleMatch && !userMatch && !idMatch) return false;
+      }
+      return true;
+    });
+  }, [discoveredChannels, channelTypeFilter, channelSearch]);
 
   // Filtered timeline messages
   const filteredMessages = useMemo(() => {
@@ -426,10 +749,18 @@ export default function ObservatoryDashboard() {
         {/* Navigation Tabs */}
         <nav className="nav-tabs" aria-label="Observatory Sections">
           <button
+            className={`nav-tab-btn ${activeTab === 'signals' ? 'active' : ''}`}
+            onClick={() => setActiveTab('signals')}
+          >
+            Structured Signals & Threads
+            <span className="tab-badge">{signals.length}</span>
+          </button>
+
+          <button
             className={`nav-tab-btn ${activeTab === 'timeline' ? 'active' : ''}`}
             onClick={() => setActiveTab('timeline')}
           >
-            Signal Observations & Timeline
+            Raw Message Timeline
             <span className="tab-badge">{filteredMessages.length}</span>
           </button>
 
@@ -442,9 +773,19 @@ export default function ObservatoryDashboard() {
           </button>
 
           <button
+            className={`nav-tab-btn ${activeTab === 'telegram' ? 'active' : ''}`}
+            onClick={() => setActiveTab('telegram')}
+          >
+            Telegram Discovery
+            <span className={`tab-badge ${telegramConn?.status === 'CONNECTED' ? 'tab-badge-connected' : ''}`}>
+              {telegramConn?.status === 'CONNECTED' ? 'Connected' : 'Setup'}
+            </span>
+          </button>
+
+          <button
             className={`nav-tab-btn ${activeTab === 'trading_hub' ? 'active' : ''}`}
             onClick={() => setActiveTab('trading_hub')}
-            title="Trading hub and positions are disabled in Milestone 1"
+            title="Trading hub and positions are disabled in Milestone 1 & 2"
           >
             Trading Hub & Broker Accounts
             <span className="tab-badge" style={{ color: '#f43f5e' }}>Disabled</span>
@@ -457,6 +798,249 @@ export default function ObservatoryDashboard() {
             Compliance & Grammar
           </button>
         </nav>
+
+        {/* TAB 0: STRUCTURED SIGNALS & CONTEXT THREADS */}
+        {activeTab === 'signals' && (
+          <div>
+            <div className="filter-toolbar">
+              <div className="filter-group-left">
+                <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+                  Persisted Signals in PostgreSQL &bull; Contextual Resolution &bull; Auditable Revision History
+                </span>
+              </div>
+              <div className="filter-group-right">
+                <button
+                  className="btn-refresh"
+                  onClick={() => fetchData(false)}
+                  disabled={refreshing}
+                >
+                  {refreshing ? 'Refreshing...' : 'Refresh Signals'}
+                </button>
+              </div>
+            </div>
+
+            {signals.length === 0 ? (
+              <div className="empty-state-box">
+                <div className="empty-icon">&#128225;</div>
+                <h3>No Signals Ingested Yet</h3>
+                <p>Run <code>npm run replay:fixtures</code> to populate synthetic signal threads into PostgreSQL.</p>
+              </div>
+            ) : (
+              <div className="signals-grid">
+                {signals.map((sig) => {
+                  const isExpanded = expandedSignalId === sig.id;
+                  const statusClass = `status-${(sig.lifecycleStatus || 'observed').toLowerCase()}`;
+
+                  return (
+                    <article key={sig.id} className="signal-card" aria-label={`Signal ${sig.instrument || 'Unknown'}`}>
+                      <header className="signal-header">
+                        <div className="signal-header-left">
+                          <span className="signal-instrument">{sig.instrument || 'UNSPECIFIED'}</span>
+                          {sig.direction && (
+                            <span
+                              className="direction-badge"
+                              style={{
+                                backgroundColor: sig.direction === 'BUY' ? 'var(--color-buy-bg)' : 'var(--color-sell-bg)',
+                                color: sig.direction === 'BUY' ? 'var(--color-buy)' : 'var(--color-sell)',
+                                border: `1px solid ${sig.direction === 'BUY' ? 'var(--color-buy-border)' : 'var(--color-sell-border)'}`,
+                              }}
+                            >
+                              {sig.direction}
+                            </span>
+                          )}
+                          <span className={`status-pill ${statusClass}`}>
+                            {sig.lifecycleStatus}
+                          </span>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <span className="revision-action-tag">
+                            v{sig.version} &bull; {sig.lastActionType}
+                          </span>
+                          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                            Updated: {formatTimestamp(sig.updatedAt)}
+                          </span>
+                        </div>
+                      </header>
+
+                      {/* Signal Targets Row */}
+                      <div className="signal-targets-row">
+                        <div className="target-item">
+                          <span className="target-label">Entry Specification</span>
+                          <span className="target-value">
+                            {sig.entrySpecification?.range
+                              ? `RANGE ${sig.entrySpecification.range.min} - ${sig.entrySpecification.range.max}`
+                              : sig.entrySpecification?.price
+                              ? `${sig.entrySpecification.type}: ${sig.entrySpecification.price}`
+                              : sig.entrySpecification?.type || 'UNKNOWN'}
+                          </span>
+                        </div>
+
+                        <div className="target-item">
+                          <span className="target-label">Current Stop Loss</span>
+                          <span className="target-value" style={{ color: sig.stopLoss ? '#f87171' : 'var(--text-muted)' }}>
+                            {sig.stopLoss ? sig.stopLoss : 'None Specified'}
+                          </span>
+                        </div>
+
+                        <div className="target-item">
+                          <span className="target-label">Take Profit Targets</span>
+                          <span className="target-value" style={{ color: sig.takeProfitLevels?.length ? '#34d399' : 'var(--text-muted)' }}>
+                            {sig.takeProfitLevels?.length ? sig.takeProfitLevels.join(', ') : 'None Specified'}
+                          </span>
+                        </div>
+
+                        <div className="target-item">
+                          <span className="target-label">Root Message</span>
+                          <span className="target-value">
+                            Telegram #{sig.rootTelegramMessageId}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Related Messages Thread */}
+                      <div className="thread-section">
+                        <div className="thread-title">
+                          <span>&#128279; Message Thread & Context Links ({sig.relatedMessageIds?.length || 1} messages):</span>
+                        </div>
+                        <div>
+                          {sig.relatedMessageIds?.map((msgId) => (
+                            <span key={msgId} className="related-pill">
+                              {msgId === sig.rootTelegramMessageId ? `Root #${msgId}` : `Update #${msgId}`}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Milestone 3: Risk Policy & Sizing Simulation */}
+                      <div className="simulation-box" style={{ marginTop: '12px', padding: '10px 14px', borderRadius: '6px', background: 'rgba(255, 255, 255, 0.02)', border: '1px solid var(--border-accent)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)' }}>
+                            Hypothetical Risk Simulation (Milestone 3)
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-refresh"
+                            style={{ padding: '3px 8px', fontSize: '11px', background: 'var(--bg-card)', border: '1px solid var(--border-color)' }}
+                            disabled={simulatingId === sig.id}
+                            onClick={() => handleSimulateRisk(sig)}
+                          >
+                            {simulatingId === sig.id ? 'Evaluating...' : simulationResults[sig.id] ? 'Re-Simulate' : 'Run Risk Simulation'}
+                          </button>
+                        </div>
+
+                        {simulationResults[sig.id] && (
+                          <div style={{ marginTop: '8px', fontSize: '12px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                              <span
+                                style={{
+                                  padding: '2px 8px',
+                                  borderRadius: '4px',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  background:
+                                    simulationResults[sig.id].decision === 'ACCEPTED'
+                                      ? 'rgba(16, 185, 129, 0.15)'
+                                      : simulationResults[sig.id].decision === 'REJECTED'
+                                      ? 'rgba(239, 68, 68, 0.15)'
+                                      : 'rgba(245, 158, 11, 0.15)',
+                                  color:
+                                    simulationResults[sig.id].decision === 'ACCEPTED'
+                                      ? '#10b981'
+                                      : simulationResults[sig.id].decision === 'REJECTED'
+                                      ? '#ef4444'
+                                      : '#f59e0b',
+                                  border: `1px solid ${
+                                    simulationResults[sig.id].decision === 'ACCEPTED'
+                                      ? 'rgba(16, 185, 129, 0.3)'
+                                      : simulationResults[sig.id].decision === 'REJECTED'
+                                      ? 'rgba(239, 68, 68, 0.3)'
+                                      : 'rgba(245, 158, 11, 0.3)'
+                                  }`,
+                                }}
+                              >
+                                {simulationResults[sig.id].decision}
+                              </span>
+                              <span style={{ color: 'var(--text-secondary)' }}>
+                                Sized Lot: <strong style={{ color: 'var(--text-primary)' }}>{simulationResults[sig.id].hypotheticalPositionSizeLots} lots</strong>
+                              </span>
+                              <span style={{ color: 'var(--text-muted)' }}>&bull;</span>
+                              <span style={{ color: 'var(--text-secondary)' }}>
+                                Risk at Stake: <strong style={{ color: 'var(--text-primary)' }}>${simulationResults[sig.id].cashRiskAtStake} ({simulationResults[sig.id].riskPercentageOfBalance}%)</strong>
+                              </span>
+                              <span style={{ color: 'var(--text-muted)' }}>&bull;</span>
+                              <span style={{ color: 'var(--text-secondary)' }}>
+                                SL Distance: <strong style={{ color: 'var(--text-primary)' }}>{simulationResults[sig.id].slDistancePips} pips</strong>
+                              </span>
+                            </div>
+
+                            {simulationResults[sig.id].rejectionReasons?.length > 0 && (
+                              <div style={{ color: '#ef4444', fontSize: '11px', marginTop: '4px' }}>
+                                <strong>Rejection Reason:</strong> {simulationResults[sig.id].rejectionReasons.join('; ')}
+                              </div>
+                            )}
+                            {simulationResults[sig.id].warnings?.length > 0 && (
+                              <div style={{ color: '#f59e0b', fontSize: '11px', marginTop: '4px' }}>
+                                <strong>Notes:</strong> {simulationResults[sig.id].warnings.join('; ')}
+                              </div>
+                            )}
+                            <div style={{ marginTop: '4px', fontSize: '10px', color: 'var(--text-muted)' }}>
+                              Deterministic paper simulation based on $10,000 balance, 1.0% risk budget, max 2.0% ceiling. No broker orders submitted.
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Revision History Accordion */}
+                      <div style={{ marginTop: '14px' }}>
+                        <button
+                          type="button"
+                          className="btn-refresh"
+                          style={{ padding: '4px 10px', fontSize: '11px', background: 'transparent', border: '1px solid var(--border-accent)' }}
+                          onClick={() => setExpandedSignalId(isExpanded ? null : sig.id)}
+                        >
+                          {isExpanded ? 'Hide Revision History' : `View Revision History (${sig.revisions?.length || 1} revisions)`}
+                        </button>
+
+                        {isExpanded && sig.revisions && (
+                          <div style={{ marginTop: '12px' }}>
+                            <div className="revision-timeline">
+                              {sig.revisions.map((rev) => (
+                                <div key={rev.id} className="revision-node">
+                                  <div className="revision-node-header">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                      <strong>Revision #{rev.revisionNumber}</strong>
+                                      <span className="revision-action-tag">{rev.actionType}</span>
+                                      <span style={{ color: 'var(--text-muted)' }}>via Message #{rev.telegramMessageId}</span>
+                                    </div>
+                                    <span className="revision-time">{formatTimestamp(rev.createdAt)}</span>
+                                  </div>
+
+                                  <div className="revision-explanation">{rev.explanation}</div>
+
+                                  {rev.uncertainty?.warnings && rev.uncertainty.warnings.length > 0 && (
+                                    <div style={{ fontSize: '11px', color: '#fbbf24', marginTop: '4px' }}>
+                                      Warnings: {rev.uncertainty.warnings.join('; ')}
+                                    </div>
+                                  )}
+                                  {rev.uncertainty?.ambiguityReasons && rev.uncertainty.ambiguityReasons.length > 0 && (
+                                    <div style={{ fontSize: '11px', color: '#f87171', marginTop: '4px' }}>
+                                      Ambiguity: {rev.uncertainty.ambiguityReasons.join('; ')}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* TAB 1: SIGNAL TIMELINE & OBSERVATIONS */}
         {activeTab === 'timeline' && (
@@ -827,6 +1411,300 @@ export default function ObservatoryDashboard() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: TELEGRAM CONNECTION & CHANNEL DISCOVERY (MILESTONE 5A) */}
+        {activeTab === 'telegram' && (
+          <div className="tg-container">
+            {/* Feedback Alert */}
+            {tgFeedback && (
+              <div
+                style={{
+                  padding: '12px 16px',
+                  borderRadius: 'var(--radius-md)',
+                  background: tgFeedback.isError ? 'var(--color-sell-bg)' : 'var(--color-buy-bg)',
+                  border: `1px solid ${tgFeedback.isError ? 'var(--color-sell-border)' : 'var(--color-buy-border)'}`,
+                  color: tgFeedback.isError ? 'var(--color-sell)' : 'var(--color-buy)',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                }}
+              >
+                {tgFeedback.message}
+              </div>
+            )}
+
+            {/* Telegram Account Connection Card */}
+            <div className="tg-conn-card">
+              <div className="tg-header-flex">
+                <div className="tg-card-title">
+                  <span>Telegram Account Connection</span>
+                  <span
+                    className={`tg-badge ${
+                      telegramConn?.status === 'CONNECTED'
+                        ? 'tg-badge-connected'
+                        : telegramConn?.status === 'PENDING_AUTH' || telegramConn?.status === 'REQUIRES_2FA'
+                        ? 'tg-badge-pending'
+                        : telegramConn?.status === 'ERROR'
+                        ? 'tg-badge-error'
+                        : 'tg-badge-disconnected'
+                    }`}
+                  >
+                    ● {telegramConn?.status || 'DISCONNECTED'}
+                  </span>
+                </div>
+
+                {telegramConn?.status === 'CONNECTED' && (
+                  <button
+                    className="btn-refresh"
+                    style={{ borderColor: 'var(--color-sell-border)', color: 'var(--color-sell)' }}
+                    onClick={handleTgDisconnect}
+                  >
+                    Disconnect Account
+                  </button>
+                )}
+              </div>
+
+              {/* Connected State Account Summary */}
+              {telegramConn?.status === 'CONNECTED' ? (
+                <div>
+                  <div className="tg-account-grid">
+                    <div className="tg-account-metric">
+                      <span className="tg-metric-label">Account Name</span>
+                      <span className="tg-metric-value">{telegramConn.firstName || 'Telegram User'}</span>
+                    </div>
+                    <div className="tg-account-metric">
+                      <span className="tg-metric-label">Username</span>
+                      <span className="tg-metric-value">{telegramConn.username ? `@${telegramConn.username}` : 'No username'}</span>
+                    </div>
+                    <div className="tg-account-metric">
+                      <span className="tg-metric-label">Phone Number</span>
+                      <span className="tg-metric-value">{telegramConn.phoneNumber || 'Hidden'}</span>
+                    </div>
+                    <div className="tg-account-metric">
+                      <span className="tg-metric-label">Telegram User ID</span>
+                      <span className="tg-metric-value">{telegramConn.telegramUserId || 'N/A'}</span>
+                    </div>
+                  </div>
+                  <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+                    Session is authenticated and encrypted with AES-256-GCM. Ready to discover accessible channels and groups.
+                  </p>
+                </div>
+              ) : telegramConn?.status === 'PENDING_AUTH' ? (
+                /* Step 2: Code Verification */
+                <form onSubmit={handleTgSignIn} style={{ maxWidth: '480px' }}>
+                  <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '16px' }}>
+                    A confirmation code was sent to your Telegram app for <strong>{telegramConn.phoneNumber}</strong>.
+                  </p>
+                  <div className="tg-form-group" style={{ marginBottom: '16px' }}>
+                    <label htmlFor="tg-code-input">Confirmation Code</label>
+                    <input
+                      id="tg-code-input"
+                      type="text"
+                      className="tg-input"
+                      placeholder="e.g. 12345"
+                      value={tgCode}
+                      onChange={(e) => setTgCode(e.target.value)}
+                      required
+                      autoFocus
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: '12px' }}>
+                    <button type="submit" className="btn-refresh" disabled={tgAuthLoading}>
+                      {tgAuthLoading ? 'Verifying...' : 'Verify Code & Sign In'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-refresh"
+                      style={{ background: 'transparent' }}
+                      onClick={() => setTelegramConn({ workspaceId: '', status: 'DISCONNECTED', updatedAt: new Date().toISOString() })}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              ) : telegramConn?.status === 'REQUIRES_2FA' ? (
+                /* Step 3: 2FA Password */
+                <form onSubmit={handleTgSignIn} style={{ maxWidth: '480px' }}>
+                  <p style={{ fontSize: '13px', color: 'var(--color-warning)', marginBottom: '16px' }}>
+                    This Telegram account is protected with Two-Step Verification (2FA). Enter your cloud password:
+                  </p>
+                  <div className="tg-form-group" style={{ marginBottom: '16px' }}>
+                    <label htmlFor="tg-pwd-input">2FA Password</label>
+                    <input
+                      id="tg-pwd-input"
+                      type="password"
+                      className="tg-input"
+                      placeholder="Enter your 2FA password"
+                      value={tgPassword}
+                      onChange={(e) => setTgPassword(e.target.value)}
+                      required
+                      autoFocus
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: '12px' }}>
+                    <button type="submit" className="btn-refresh" disabled={tgAuthLoading}>
+                      {tgAuthLoading ? 'Authenticating...' : 'Submit 2FA Password'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-refresh"
+                      style={{ background: 'transparent' }}
+                      onClick={() => setTelegramConn({ workspaceId: '', status: 'DISCONNECTED', updatedAt: new Date().toISOString() })}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                /* Step 1: Phone Authorization */
+                <form onSubmit={handleTgSendCode} style={{ maxWidth: '480px' }}>
+                  <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '16px' }}>
+                    Connect your Telegram account to discover channels and groups you are subscribed to or manage.
+                  </p>
+                  <div className="tg-form-group" style={{ marginBottom: '16px' }}>
+                    <label htmlFor="tg-phone-input">Phone Number (International E.164 Format)</label>
+                    <input
+                      id="tg-phone-input"
+                      type="tel"
+                      className="tg-input"
+                      placeholder="+1234567890"
+                      value={tgPhone}
+                      onChange={(e) => setTgPhone(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <button type="submit" className="btn-refresh" disabled={tgAuthLoading}>
+                    {tgAuthLoading ? 'Sending...' : 'Send Confirmation Code'}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* Channel Discovery Directory Card */}
+            <div className="tg-conn-card">
+              <div className="tg-header-flex">
+                <div>
+                  <h3 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                    Channel & Group Discovery Directory
+                  </h3>
+                  <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                    Select which channels or groups BucksLink should allowlist for structured signal observation.
+                  </p>
+                </div>
+
+                <button
+                  className="btn-refresh"
+                  onClick={handleSyncChannels}
+                  disabled={isSyncingChannels || telegramConn?.status !== 'CONNECTED'}
+                  title={telegramConn?.status !== 'CONNECTED' ? 'Connect an account first' : 'Synchronize channel directory'}
+                >
+                  {isSyncingChannels ? 'Syncing Dialogs...' : 'Sync Channels'}
+                </button>
+              </div>
+
+              {/* Filters Toolbar */}
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '16px' }}>
+                <input
+                  type="text"
+                  className="tg-input"
+                  style={{ minWidth: '240px', flex: 1 }}
+                  placeholder="Search channels by title, username, or ID..."
+                  value={channelSearch}
+                  onChange={(e) => setChannelSearch(e.target.value)}
+                />
+
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {(['ALL', 'channel', 'supergroup', 'group'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      className={`toggle-switch-btn ${channelTypeFilter === t ? 'selected' : ''}`}
+                      onClick={() => setChannelTypeFilter(t)}
+                    >
+                      {t === 'ALL' ? 'All Types' : t.charAt(0).toUpperCase() + t.slice(1) + 's'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Channels Directory Table */}
+              <div className="tg-table-wrapper">
+                <table className="tg-table">
+                  <thead>
+                    <tr>
+                      <th>Title & Type</th>
+                      <th>Chat ID</th>
+                      <th>Username</th>
+                      <th>Permissions</th>
+                      <th>Subscribers</th>
+                      <th style={{ textAlign: 'right' }}>Allowlist Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredDiscoveredChannels.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} style={{ textAlign: 'center', padding: '32px', color: 'var(--text-muted)' }}>
+                          {telegramConn?.status !== 'CONNECTED'
+                            ? 'Connect your Telegram account above to discover channels and groups.'
+                            : isSyncingChannels
+                            ? 'Synchronizing channels...'
+                            : 'No matching channels found. Click "Sync Channels" to refresh directory.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredDiscoveredChannels.map((c) => (
+                        <tr key={c.id}>
+                          <td>
+                            <div style={{ fontWeight: 600 }}>{c.title}</div>
+                            <span className={`channel-type-badge channel-type-${c.chatType}`}>
+                              {c.chatType}
+                            </span>
+                          </td>
+                          <td style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                            {c.telegramChatId}
+                          </td>
+                          <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                            {c.username ? `@${c.username}` : 'Private'}
+                          </td>
+                          <td style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                            {c.isCreator ? 'Creator' : c.isAdmin ? 'Admin' : 'Subscriber'}
+                            {c.canSendMessages ? ' · Can Post' : ' · Read-Only'}
+                          </td>
+                          <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                            {c.participantsCount ? c.participantsCount.toLocaleString() : '—'}
+                          </td>
+                          <td style={{ textAlign: 'right' }}>
+                            <button
+                              type="button"
+                              className={`toggle-switch-btn ${c.isSelected ? 'selected' : ''}`}
+                              onClick={() => handleToggleChannel(c.telegramChatId, c.isSelected)}
+                            >
+                              {c.isSelected ? '✓ Ingesting (Allowlisted)' : '+ Allowlist Source'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Read-Only Safeguards Callout Card */}
+            <div className="info-card">
+              <h3>Milestone 5A Safety & Compliance Guardrails</h3>
+              <p>
+                This channel discovery interface operates strictly within the BucksLink read-only architecture:
+              </p>
+              <ul>
+                <li><strong>Stateless Discovery Only:</strong> Dialog synchronization retrieves titles and IDs only. Message content is NOT fetched or archived during discovery.</li>
+                <li><strong>No Real-time Listeners:</strong> Discovering a channel does NOT spawn background socket listeners or event pollers.</li>
+                <li><strong>Encrypted Sessions:</strong> Telegram session credentials and auth tokens are stored encrypted using AES-256-GCM. Plaintext sessions are never logged or exposed.</li>
+                <li><strong>Zero AI / LLM Processing:</strong> Telegram terms of service strictly prohibit AI training; signal parsing remains 100% deterministic local regex.</li>
+                <li><strong>Zero Execution:</strong> No MT5 bridges, broker connections, or live order paths exist.</li>
+              </ul>
             </div>
           </div>
         )}
