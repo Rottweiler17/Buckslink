@@ -109,7 +109,7 @@ The response now includes `channelsRemoved` and `sourcesDisabled`. The dashboard
 * Neither of today's temporary schemas remains.
 * `public` still has its 11 tables; nothing in `public` was modified.
 * One **older** leftover schema exists: `pipsync_it_447f09e7…`, with 5 tables and no rows. That is the migration-001-only shape, so it is from an earlier Milestone 1-era run, not from today.
-* **Not dropped.** It awaits the owner's decision.
+* **Dropped on 2026-12-17 at the owner's request** (`DROP SCHEMA … CASCADE`). Afterwards: 0 `pipsync_it_%` schemas remain, and `public` still has 11 tables.
 
 ## 4. What remains before Milestone 5A can be closed
 
