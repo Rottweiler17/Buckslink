@@ -368,6 +368,25 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
     this.connections.delete(workspaceId);
   }
 
+  async disconnectTelegram(workspaceId: string): Promise<{ channelsRemoved: number; sourcesDisabled: number }> {
+    let channelsRemoved = 0;
+    let sourcesDisabled = 0;
+    const now = new Date().toISOString();
+    for (const [key, channel] of [...this.discoveredChannels.entries()]) {
+      if (!key.startsWith(`${workspaceId}:`)) continue;
+      const source = this.sources.get(`${workspaceId}:${channel.telegramChatId}`);
+      if (source?.enabled) {
+        source.enabled = false;
+        source.updatedAt = now;
+        sourcesDisabled += 1;
+      }
+      this.discoveredChannels.delete(key);
+      channelsRemoved += 1;
+    }
+    this.connections.delete(workspaceId);
+    return { channelsRemoved, sourcesDisabled };
+  }
+
   async listDiscoveredChannels(workspaceId: string): Promise<DiscoveredChannel[]> {
     const channels: DiscoveredChannel[] = [];
     for (const [key, c] of this.discoveredChannels.entries()) {

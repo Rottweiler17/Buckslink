@@ -13,6 +13,17 @@ export interface DiscoveredDialog {
   participantsCount?: number;
 }
 
+/** Upper bound on dialogs scanned per discovery sync. GramJS pages these 100 at a time. */
+export const MAX_DISCOVERY_DIALOGS = 1000;
+
+export interface DialogDiscoveryResult {
+  dialogs: DiscoveredDialog[];
+  /** True when the account has more dialogs than MAX_DISCOVERY_DIALOGS, so some were not scanned. */
+  truncated: boolean;
+  /** Total dialogs reported by Telegram (all chat types), when available. */
+  totalDialogs?: number;
+}
+
 export type SignInResult =
   | { sessionString: string; user: { id: string; firstName: string; username?: string } }
   | { requires2FA: true; sessionString: string };
@@ -26,7 +37,7 @@ export interface ITelegramClientAdapter {
     code: string;
     password?: string;
   }): Promise<SignInResult>;
-  getDialogs(sessionString: string): Promise<DiscoveredDialog[]>;
+  getDialogs(sessionString: string): Promise<DialogDiscoveryResult>;
   disconnect(sessionString: string): Promise<void>;
 }
 
@@ -138,11 +149,17 @@ export class GramJsTelegramClientAdapter implements ITelegramClientAdapter {
     }
   }
 
-  async getDialogs(sessionString: string): Promise<DiscoveredDialog[]> {
+  async getDialogs(sessionString: string): Promise<DialogDiscoveryResult> {
     const client = this.createClient(sessionString);
     try {
       await client.connect();
-      const dialogs = await client.getDialogs({ limit: 100 });
+      // Previously capped at the first 100 dialogs. Scan up to MAX_DISCOVERY_DIALOGS (fetched
+      // in pages of 100) and report truncation explicitly instead of silently dropping chats.
+      const dialogs = await client.getDialogs({ limit: MAX_DISCOVERY_DIALOGS });
+      const totalDialogs = typeof dialogs.total === 'number' ? dialogs.total : undefined;
+      const truncated = totalDialogs !== undefined
+        ? totalDialogs > dialogs.length
+        : dialogs.length >= MAX_DISCOVERY_DIALOGS;
       const results: DiscoveredDialog[] = [];
 
       for (const d of dialogs) {
@@ -179,7 +196,7 @@ export class GramJsTelegramClientAdapter implements ITelegramClientAdapter {
         });
       }
 
-      return results;
+      return { dialogs: results, truncated, ...(totalDialogs !== undefined ? { totalDialogs } : {}) };
     } catch (err: unknown) {
       if (err instanceof errors.FloodWaitError) {
         throw new Error(`Telegram rate limit exceeded. Please wait ${err.seconds} seconds before retrying.`);
@@ -239,6 +256,8 @@ export class MockTelegramClientAdapter implements ITelegramClientAdapter {
   ];
 
   public nextError?: Error;
+  /** Simulates an account with more dialogs than the discovery scan covers. */
+  public mockTruncated = false;
 
   async sendCode(phoneNumber: string): Promise<{ phoneCodeHash: string; sessionString: string }> {
     if (this.nextError) {
@@ -320,7 +339,7 @@ export class MockTelegramClientAdapter implements ITelegramClientAdapter {
     };
   }
 
-  async getDialogs(sessionString: string): Promise<DiscoveredDialog[]> {
+  async getDialogs(sessionString: string): Promise<DialogDiscoveryResult> {
     if (this.nextError) {
       const err = this.nextError;
       this.nextError = undefined;
@@ -329,7 +348,7 @@ export class MockTelegramClientAdapter implements ITelegramClientAdapter {
     if (!sessionString || !sessionString.startsWith('mock_authenticated_session_')) {
       throw new Error('AUTH_KEY_UNREGISTERED: Session is not authenticated.');
     }
-    return [...this.mockDialogs];
+    return { dialogs: [...this.mockDialogs], truncated: this.mockTruncated };
   }
 
   async disconnect(_sessionString: string): Promise<void> {

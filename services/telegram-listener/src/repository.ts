@@ -92,6 +92,12 @@ export interface ObservatoryRepository {
   getConnection?(workspaceId: string): Promise<StoredTelegramConnection | undefined>;
   upsertConnection?(conn: UpsertConnectionInput): Promise<StoredTelegramConnection>;
   deleteConnection?(workspaceId: string): Promise<void>;
+  /**
+   * Atomically removes the workspace's Telegram account footprint: the connection row, the
+   * discovered-channel directory, and the allowlist flag of sources that came from it
+   * (sources are disabled, not deleted, because stored messages and signals reference them).
+   */
+  disconnectTelegram?(workspaceId: string): Promise<{ channelsRemoved: number; sourcesDisabled: number }>;
   listDiscoveredChannels?(workspaceId: string): Promise<DiscoveredChannel[]>;
   saveDiscoveredChannels?(workspaceId: string, channels: Array<Omit<DiscoveredChannel, 'id' | 'workspaceId' | 'isSelected' | 'discoveredAt'>>): Promise<DiscoveredChannel[]>;
   selectChannel?(workspaceId: string, telegramChatId: string, selected: boolean): Promise<DiscoveredChannel>;

@@ -130,7 +130,9 @@ test('Telegram API: End-to-end connection handshake, 2FA, rate limits, and chann
     });
     const pendingConn = await pendingConnRes.json();
     assert.equal(pendingConn.status, 'PENDING_AUTH');
-    assert.equal(pendingConn.phoneNumber, '+12025550100');
+    // VIEWER sees a masked number; only ADMIN receives the full number.
+    assert.equal(pendingConn.phoneNumber, '+*******0100');
+    assert.equal(pendingConn.phoneNumberMasked, true);
     // Ensure plaintext session is never exposed in response
     assert.equal(pendingConn.sessionEncrypted, undefined);
     assert.equal(pendingConn.flowStateEncrypted, undefined);
@@ -212,7 +214,14 @@ test('Telegram API: End-to-end connection handshake, 2FA, rate limits, and chann
     assert.equal(sourceA.enabled, true);
     assert.equal(sourceA.workspaceId, WORKSPACE_A);
 
-    // 11. 2FA challenge flow verification (phone ending in 222)
+    // 11. 2FA challenge flow verification (phone ending in 222).
+    // A new login cannot start over a connected account, so disconnect first.
+    const disconnectBefore2FA = await fetch(`${baseUrl}/api/telegram/connection/disconnect`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${adminTokenA}` },
+    });
+    assert.equal(disconnectBefore2FA.status, 200);
+
     const sendCode2FARes = await fetch(`${baseUrl}/api/telegram/auth/send-code`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', authorization: `Bearer ${adminTokenA}` },

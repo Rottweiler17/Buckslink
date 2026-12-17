@@ -221,6 +221,14 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new Error('invalid-json'); }
 }
 
+/** Masks a phone number for display to non-admin roles, keeping only the last 4 digits. */
+export function maskPhoneNumber(phoneNumber: string | undefined): string | undefined {
+  if (!phoneNumber) return phoneNumber;
+  const digits = phoneNumber.replace(/\D/g, '');
+  if (digits.length <= 4) return '****';
+  return `+${'*'.repeat(digits.length - 4)}${digits.slice(-4)}`;
+}
+
 export function extractClientIp(request: IncomingMessage, trustProxy = false): string {
   if (trustProxy) {
     const forwarded = request.headers['x-forwarded-for'];
@@ -662,7 +670,9 @@ export function createObservatoryApi(
         return send(200, {
           workspaceId: conn.workspaceId,
           status: conn.status,
-          phoneNumber: conn.phoneNumber,
+          // Full number only for ADMIN (who entered it); masked for VIEWER/OPERATOR.
+          phoneNumber: auth.role === 'ADMIN' ? conn.phoneNumber : maskPhoneNumber(conn.phoneNumber),
+          phoneNumberMasked: auth.role !== 'ADMIN',
           telegramUserId: conn.telegramUserId,
           firstName: conn.firstName,
           username: conn.username,
@@ -722,6 +732,17 @@ export function createObservatoryApi(
         const parsed = sendCodeInput.safeParse(body);
         if (!parsed.success) {
           return send(400, { error: 'invalid send code request', details: parsed.error.issues });
+        }
+
+        // Never start a new login over a connected account: upsertConnection would replace the
+        // stored session without logging it out. Checked before the attempt is recorded.
+        const existingConn = await repository.getConnection?.(workspaceId);
+        if (existingConn && (existingConn.status === 'CONNECTED' || existingConn.sessionEncrypted)) {
+          return send(409, {
+            error: 'already connected',
+            code: 'ALREADY_CONNECTED',
+            message: 'A Telegram account is already connected to this workspace. Disconnect it before connecting another.',
+          });
         }
 
         // Synchronously record attempt on both workspace and IP keys before calling adapter
@@ -966,8 +987,18 @@ export function createObservatoryApi(
             // Best effort remote disconnect
           }
         }
-        await repository.deleteConnection?.(workspaceId);
-        return send(200, { status: 'DISCONNECTED', message: 'Telegram account disconnected.' });
+        let cleanup = { channelsRemoved: 0, sourcesDisabled: 0 };
+        if (repository.disconnectTelegram) {
+          cleanup = await repository.disconnectTelegram(workspaceId);
+        } else {
+          await repository.deleteConnection?.(workspaceId);
+        }
+        return send(200, {
+          status: 'DISCONNECTED',
+          message: 'Telegram account disconnected.',
+          channelsRemoved: cleanup.channelsRemoved,
+          sourcesDisabled: cleanup.sourcesDisabled,
+        });
       } catch (error) {
         reportStorageFailure(error);
         return send(503, { error: 'storage unavailable' });
@@ -1027,9 +1058,9 @@ export function createObservatoryApi(
         }
 
         const sessionString = sessionCrypto.decrypt(conn.sessionEncrypted, workspaceId);
-        const dialogs = await telegramAdapter.getDialogs(sessionString);
+        const discovery = await telegramAdapter.getDialogs(sessionString);
 
-        const mapped = dialogs.map((d) => ({
+        const mapped = discovery.dialogs.map((d) => ({
           telegramChatId: d.chatId,
           title: d.title,
           chatType: d.chatType,
@@ -1044,6 +1075,8 @@ export function createObservatoryApi(
         return send(200, {
           syncedCount: saved.length,
           channels: saved,
+          truncated: discovery.truncated,
+          ...(discovery.totalDialogs !== undefined ? { totalDialogs: discovery.totalDialogs } : {}),
         });
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Failed to synchronize channel directory.';

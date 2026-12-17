@@ -537,16 +537,23 @@ export default function ObservatoryDashboard() {
     setTgFeedback(null);
     try {
       const res = await apiFetch('/api/telegram/connection/disconnect', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || 'Failed to disconnect account.');
+        throw new Error(data.message || data.error || 'Failed to disconnect account.');
       }
       setTelegramConn({
         workspaceId: '',
         status: 'DISCONNECTED',
         updatedAt: new Date().toISOString(),
       });
-      setTgFeedback({ message: 'Telegram account disconnected.', isError: false });
+      // The server removed this account's channel directory and disabled its allowlisted sources.
+      setDiscoveredChannels([]);
+      const disabled = typeof data.sourcesDisabled === 'number' ? data.sourcesDisabled : 0;
+      setTgFeedback({
+        message: `Telegram account disconnected. Channel directory cleared${disabled > 0 ? `; ${disabled} allowlisted source${disabled === 1 ? '' : 's'} disabled` : ''}.`,
+        isError: false,
+      });
+      void fetchData(true);
     } catch (err: unknown) {
       setTgFeedback({ message: err instanceof Error ? err.message : 'Disconnect failed', isError: true });
     }
@@ -560,7 +567,14 @@ export default function ObservatoryDashboard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || data.error || 'Failed to synchronize channel directory.');
       setDiscoveredChannels(data.channels || []);
-      setTgFeedback({ message: `Synchronized ${data.syncedCount || 0} channels and groups successfully.`, isError: false });
+      setTgFeedback(
+        data.truncated
+          ? {
+              message: `Synchronized ${data.syncedCount || 0} channels and groups, but this account has more chats than one scan covers${typeof data.totalDialogs === 'number' ? ` (${data.totalDialogs} total)` : ''}. Some channels may be missing.`,
+              isError: true,
+            }
+          : { message: `Synchronized ${data.syncedCount || 0} channels and groups successfully.`, isError: false }
+      );
     } catch (err: unknown) {
       setTgFeedback({ message: err instanceof Error ? err.message : 'Channel sync failed', isError: true });
     } finally {

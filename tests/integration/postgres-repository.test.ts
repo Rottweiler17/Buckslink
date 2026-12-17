@@ -442,6 +442,42 @@ if (!testDatabaseUrl) {
       await restartedRepo.close();
     }
   });
+
+  test('disconnectTelegram atomically removes the directory and disables only discovered sources', async () => {
+    // Own workspace: earlier tests in this shared schema already wrote channels to 'default'.
+    const ws = { id: randomUUID() };
+    await admin.query(
+      `INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`,
+      [ws.id, 'disconnect-ws', 'Disconnect Test Workspace']
+    );
+    const otherWs = await repository.getWorkspaceBySlug('default');
+    assert.ok(otherWs);
+    const otherChannelsBefore = (await repository.listDiscoveredChannels!(otherWs.id)).length;
+
+    await repository.upsertConnection!({
+      workspaceId: ws.id,
+      phoneNumber: '+12025550998',
+      sessionEncrypted: 'v1:synthetic_connected_session',
+      status: 'CONNECTED',
+    });
+    await repository.saveDiscoveredChannels!(ws.id, [
+      { telegramChatId: '920000000001', title: 'Synthetic A', chatType: 'channel', isCreator: false, isAdmin: false, canSendMessages: false },
+      { telegramChatId: '920000000002', title: 'Synthetic B', chatType: 'supergroup', isCreator: false, isAdmin: false, canSendMessages: true },
+    ]);
+    await repository.selectChannel!(ws.id, '920000000001', true);
+    await repository.upsertSource({ telegramChatId: '920000000099', displayTitle: 'Manual synthetic', enabled: true }, ws.id);
+
+    const result = await repository.disconnectTelegram!(ws.id);
+    assert.equal(result.channelsRemoved, 2);
+    assert.equal(result.sourcesDisabled, 1);
+
+    assert.equal(await repository.getConnection!(ws.id), undefined);
+    assert.deepEqual(await repository.listDiscoveredChannels!(ws.id), []);
+    assert.equal((await repository.getSource!('920000000001', ws.id))?.enabled, false);
+    assert.equal((await repository.getSource!('920000000099', ws.id))?.enabled, true);
+    // Workspace isolation: another workspace's directory is untouched.
+    assert.equal((await repository.listDiscoveredChannels!(otherWs.id)).length, otherChannelsBefore);
+  });
 }
 
 

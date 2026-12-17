@@ -661,6 +661,32 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
     await this.pool.query(`DELETE FROM ${this.tables.connections} WHERE workspace_id = $1`, [workspaceId]);
   }
 
+  async disconnectTelegram(workspaceId: string): Promise<{ channelsRemoved: number; sourcesDisabled: number }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Disable only sources that came from this account's discovered directory; sources are
+      // kept (not deleted) because telegram_messages and signals reference them.
+      const disabled = await client.query(
+        `UPDATE ${this.tables.sources} s
+         SET enabled = false, updated_at = now()
+         FROM ${this.tables.discoveredChannels} c
+         WHERE s.workspace_id = $1 AND c.workspace_id = $1
+           AND s.telegram_chat_id = c.telegram_chat_id AND s.enabled = true`,
+        [workspaceId]
+      );
+      const removed = await client.query(`DELETE FROM ${this.tables.discoveredChannels} WHERE workspace_id = $1`, [workspaceId]);
+      await client.query(`DELETE FROM ${this.tables.connections} WHERE workspace_id = $1`, [workspaceId]);
+      await client.query('COMMIT');
+      return { channelsRemoved: removed.rowCount ?? 0, sourcesDisabled: disabled.rowCount ?? 0 };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async listDiscoveredChannels(workspaceId: string): Promise<DiscoveredChannel[]> {
     const res = await this.pool.query<{
       id: string;

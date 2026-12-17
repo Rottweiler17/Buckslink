@@ -15,6 +15,8 @@ export interface TelegramConnectionSummary {
   flowExpiresAt?: string;
   errorMessage?: string;
   attemptCount?: number;
+  /** True when phoneNumber is masked because the caller is not a workspace ADMIN. */
+  phoneNumberMasked?: boolean;
   updatedAt: string;
 }
 
@@ -76,9 +78,14 @@ export interface SelectChannelResponse {
 export interface SyncChannelsResponse {
   syncedCount: number;
   channels: DiscoveredChannel[];
+  /** True when the account has more dialogs than one discovery scan covers. */
+  truncated: boolean;
+  totalDialogs?: number;
 }
 
 export interface DisconnectResponse {
   status: 'DISCONNECTED';
   message: string;
+  channelsRemoved: number;
+  sourcesDisabled: number;
 }
