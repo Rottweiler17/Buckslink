@@ -1,5 +1,7 @@
 # Phased implementation checklist
 
+*Checkbox state updated 2026-12-17. `[~]` = superseded.*
+
 ## Phase 0 — completed in this increment
 
 - [x] Read master specification and inspect workspace/toolchain.
@@ -10,20 +12,22 @@
 
 ## Phase 1 — persistence and safe listener
 
-- [ ] Provision PostgreSQL and apply migration in a disposable development database.
+- [x] Provision PostgreSQL and apply migrations 001–005 (local `buckslink` database).
 - [x] Implement a transaction-safe PostgreSQL repository adapter with source allowlisting, deduplication and revision writes.
 - [x] Select the fixture or PostgreSQL repository at API startup; load fixture events into the API-owned fixture repository.
 - [x] Add an isolated-schema PostgreSQL integration suite for allowlisting, duplicates, edits, rollback, listing, concurrency and restart recovery.
-- [ ] Execute the PostgreSQL integration suite against a disposable PostgreSQL service.
-- [ ] Install a supported Python runtime and pinned Telethon dependency.
-- [ ] Implement local authorized-session setup after the deployment compliance gate; never automate codes or paste credentials.
-- [ ] Persist/update recovery checkpoints and bounded reconnect behavior.
+- [x] Execute the PostgreSQL integration suite: 16/16 on 2026-12-17, in a throwaway schema inside `buckslink`.
+- [~] ~~Install a supported Python runtime and pinned Telethon dependency.~~ Superseded by [ADR-002](decisions/ADR-002-telegram-client-in-node-api.md): GramJS runs in Node.
+- [x] Implement authorized-session setup (Milestone 5A: dashboard phone, code and 2FA flow; encrypted session). Codes are entered by the owner and never automated. **The owner's real-account verification is pending.**
+- [ ] Persist/update recovery checkpoints and bounded reconnect behavior. (Milestone 5B; not approved.)
 
 ## Phase 2 — read-only product surface
 
-- [ ] Add API runtime validation, authentication/authorization and sanitized structured logs.
-- [ ] Implement sources, timeline, observations and health dashboard views from persisted data.
-- [ ] Add filtering, empty/error/disconnected states and accessibility review.
+- [x] Add API runtime validation and authentication/authorization (zod, RBAC, enforced by default).
+- [ ] Sanitized **structured** logs and an audit/event log.
+- [x] Implement sources, timeline, observations and health dashboard views from persisted data (fixture-fed until ingestion exists).
+- [x] Add filtering and empty/error/disconnected states.
+- [ ] Accessibility review.
 
 ## Phase 3 — interpretation quality
 

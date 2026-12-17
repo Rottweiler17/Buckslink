@@ -1,21 +1,37 @@
-# BucksLink — Read-only Telegram Signal Observatory
+# BucksLink — Telegram Signal Observatory
 
-BucksLink (previously referred to as PipSync in early specifications) is a staged, non-executing observatory for explicitly allowlisted Telegram sources, inspired by the publicly documented functionality of the PipSync reference product. **It cannot connect to MT5, submit an order, modify an order, close an order, or call AI services.** It supports a synthetic fixture mode and a PostgreSQL-backed read-only persistence mode; neither performs Telegram authorization.
+BucksLink (formerly PipSync in early specifications) is a staged Telegram signal observatory.
+
+**What it does today**
+* Connects a personal Telegram account.
+* Discovers its channels and groups.
+* Lets an admin allowlist channels.
+* Interprets signals deterministically and validates them with a simulation-only risk engine.
+* Shows everything in a dashboard that requires sign-in.
+
+**What it does not do**
+* **Read Telegram messages.** Signal data comes from synthetic fixtures until Milestone 5B is approved.
+* **Trade.** It cannot connect to MT5, place, modify or close an order, or call AI services.
+
+Master specification: [`Project.md`](Project.md). Current architecture: [`docs/architecture.md`](docs/architecture.md). Milestone status: [`docs/milestone-5a-status.md`](docs/milestone-5a-status.md).
 
 ## Repository layout
 
-- `apps/dashboard` — minimal Next.js read-only status surface.
-- `services/api` — localhost read-only HTTP API.
-- `services/telegram-listener` — fixture ingestion boundary plus a typed PostgreSQL repository adapter; no Telegram network client yet.
-- `services/signal-engine` — pure deterministic parser.
-- `packages/contracts` — typed normalized event and signal contracts.
-- `database/migrations` — PostgreSQL schema.
-- `tests/fixtures` — sanitized synthetic Telegram events.
-- `docs` — architecture, security, compliance, data model, decisions and runbooks.
+| Path | Contents |
+|---|---|
+| `apps/dashboard` | Next.js dashboard (the only npm workspace) with server-side proxy routes and cookie sessions |
+| `services/api` | Node `http` API: auth/RBAC, Telegram connection and discovery, sources, signals, simulation |
+| `services/telegram-listener` | Fixture and PostgreSQL repositories, the GramJS Telegram adapter (plus a mock), and session encryption. Despite the name, it is not yet a listener. |
+| `services/signal-engine` | Deterministic parser and context resolver |
+| `services/risk-engine` | Simulation-only risk evaluator |
+| `packages/contracts` | Shared TypeScript types |
+| `database/migrations` | PostgreSQL migrations 001–005, applied in order |
+| `tests` | Unit tests; `tests/integration` holds the PostgreSQL tests; `tests/fixtures` holds synthetic events |
+| `docs` | Architecture, ADRs, security, compliance, data model, runbooks and reports |
 
-## Setup (PowerShell)
+## Setup (PowerShell, Windows)
 
-Prerequisites observed on this host: Node.js 20.17.0 and npm 10.8.2. PostgreSQL, Docker and a usable Python runtime were not installed.
+Requires Node.js 20.17.0. PostgreSQL is needed for postgres mode.
 
 ```powershell
 Copy-Item .env.example .env
@@ -23,41 +39,37 @@ npm install
 npm test
 npm run typecheck
 npm run lint
-npm run replay:fixtures
+```
+
+**Fixture mode** (default; synthetic data and a mock Telegram client):
+
+```powershell
 npm run dev:api
 ```
-
-In another terminal, verify `http://127.0.0.1:3001/health`. The dashboard dependency is pinned and can be started after `npm install` with:
-
 ```powershell
-npm --workspace @pipsync/dashboard run dev
+npm run dev --workspace @pipsync/dashboard
 ```
 
-Fixture mode is the default. On startup, the API loads the sanitized fixture events into its own in-memory repository, so `GET /api/messages` shows the resulting persisted fixture observation. This replaces the previous isolated replay process.
+Open `http://localhost:3000` and sign in with a seeded synthetic account (see [runbooks](docs/runbooks.md#dashboard-sign-in-added-2026-12-17)).
 
-To use PostgreSQL, create a local database/user, set the following in `.env`, apply the migration command in [docs/runbooks.md](docs/runbooks.md), then start the API:
+**Postgres mode.**
+1. Follow [`docs/postgresql-local-setup-guide.md`](docs/postgresql-local-setup-guide.md) to create the database and apply all five migrations.
+2. Set `PIPSYNC_MODE=postgres`, `DATABASE_URL` and a private `AUTH_SECRET` in `.env`. The API refuses to start without the secret.
+3. Change the seeded admin password before connecting Telegram.
+4. Follow [Telegram account connection](docs/runbooks.md#telegram-account-connection-milestone-5a).
 
-```dotenv
-PIPSYNC_MODE=postgres
-DATABASE_URL=postgresql://pipsync:change-me@127.0.0.1:5432/pipsync
-```
+## Tests
 
-The PostgreSQL API reads persisted messages using `GET /api/messages?limit=50`. `PUT /api/sources` accepts a validated local source configuration (`telegramChatId`, `displayTitle`, `enabled`) for allowlisting; it does not connect to Telegram or execute a trade. A real listener has not yet been implemented, so real database messages must not be expected until that later, compliance-gated phase.
-
-## PostgreSQL integration tests
-
-The integration suite needs a disposable PostgreSQL database URL whose role can create and drop schemas. It creates a unique schema, applies the migration there, and removes that schema after the tests.
-
-```powershell
-$env:PIPSYNC_TEST_DATABASE_URL = 'postgresql://pipsync_test:change-me@127.0.0.1:5432/pipsync_test'
-npm run test:integration
-```
+| Command | What it runs |
+|---|---|
+| `npm test` | Unit and API tests (mock Telegram client, synthetic data) |
+| `npm run test:integration` | PostgreSQL tests in a throwaway schema. Uses `PIPSYNC_TEST_DATABASE_URL`, falling back to `DATABASE_URL`. |
+| `npm run build` | Dashboard production build |
 
 ## Current limitations
 
-- Real Telegram ingestion is not implemented or attempted: Python is unavailable and deployment must pass the documented personal-account gate.
-- Telegram API Terms currently block AI/ML processing of Telegram platform data; AI is disabled.
-- PostgreSQL runtime wiring and an isolated-schema integration suite are present, but this workspace has no PostgreSQL service, so the migration and integration suite have not been executed here.
-- The dashboard is an initial truthful read-only status page, not yet a persisted timeline.
-
-The next task is Phase 1: provision PostgreSQL, implement and integration-test the transactional repository, then install Python/Telethon and add an interactive, local, compliance-gated listener setup.
+- No Telegram message ingestion (Milestone 5B; not approved). The dashboard's signals and messages are synthetic.
+- The real Telegram connection has not yet been verified with a live account.
+- Telegram API Terms block AI/ML processing of Telegram data, so AI is disabled.
+- Rate limits are in-memory, so it runs as a single API instance only.
+- There is no migration runner, no audit log, and no UI for changing passwords or managing users.

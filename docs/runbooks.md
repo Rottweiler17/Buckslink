@@ -6,23 +6,86 @@ Run the commands in the README with `PIPSYNC_MODE=fixture` (the default). The AP
 
 ## Database migration
 
-After provisioning PostgreSQL, set `PIPSYNC_MODE=postgres` and `DATABASE_URL` in `.env`. The API loads `.env` locally. Apply the SQL with a PostgreSQL client, for example:
+After provisioning PostgreSQL, set `PIPSYNC_MODE=postgres` and `DATABASE_URL` in `.env`. The API loads `.env` locally.
+
+Apply **all five** migrations **in order** with a PostgreSQL client. There is no migration runner or ledger yet.
 
 ```powershell
 psql $env:DATABASE_URL -f database/migrations/001_initial_observatory.sql
+psql $env:DATABASE_URL -f database/migrations/002_signal_context_and_revisions.sql
+psql $env:DATABASE_URL -f database/migrations/003_workspaces_and_rbac.sql
+psql $env:DATABASE_URL -f database/migrations/004_telegram_connections_and_channels.sql
+psql $env:DATABASE_URL -f database/migrations/005_telegram_connection_attempt_count.sql
 ```
+
+Cautions:
+* **001 is not re-runnable.** It uses plain `CREATE TABLE` and `CREATE TYPE`. Apply it only to an empty database.
+* **002–005 are written to be idempotent** (`IF NOT EXISTS` and `ON CONFLICT`).
+* **Re-applying 003 resets the seeded users' passwords** to the public development password.
+* `004` needs PostgreSQL 13 or later (`gen_random_uuid()`).
+
+**Checking the applied state.** Because there is no ledger, inspect the schema itself:
+* 11 tables should exist in `public`;
+* `telegram_connections.attempt_count` exists only once 005 is applied.
 
 Start the API only after the migration succeeds. `GET /health` reports `storage: ready` only when its configured PostgreSQL repository can run a health query. Database failures yield a generic API error and must be investigated through protected service logs, never by exposing connection strings to clients.
 
 ## PostgreSQL integration test procedure
 
-Create a separate disposable database and minimally privileged role that can create/drop schemas in that database. Do not point this command at production. Set `PIPSYNC_TEST_DATABASE_URL` only for the test shell, then run `npm run test:integration`. The suite creates a random schema, runs `001_initial_observatory.sql`, tests allowlisting, deduplication, edits, transaction rollback, listing, concurrent revisions and restart recovery, and drops the schema in teardown.
+`npm run test:integration` uses `PIPSYNC_TEST_DATABASE_URL`, falling back to `DATABASE_URL`.
+* It creates a random `pipsync_it_<uuid>` schema and applies migrations 001–005 in it.
+* It runs 16 tests: allowlisting, dedup, edits, rollback, concurrency, restart recovery, signal lifecycle, auth sessions, Telegram connection constraints, the attempt cap, cross-workspace sources, and disconnect cleanup.
+* It drops the schema in teardown. It never modifies `public`.
 
-The test did not run against PostgreSQL in this workspace because no PostgreSQL service or test URL is available.
+Prefer a separate disposable database. Never point it at production.
 
-## Telegram session procedure (not yet implemented)
+**Last run:** 16/16 on 2026-12-17 against `buckslink`, with owner approval.
 
-Complete the compliance gate, use the account owner's own `api_id` and `api_hash`, execute interactive local authorization on the machine hosting the listener, then restrict the session file to that service account. Do not use session strings, verification codes, passwords or API hashes in source code, terminals captured in logs, or support chat. Revoke a session through Telegram's active sessions on exposure.
+**Leftover check** (should return no rows):
+
+```sql
+SELECT nspname FROM pg_namespace WHERE nspname LIKE 'pipsync_it_%';
+```
+
+## Telegram account connection (Milestone 5A)
+
+**Prerequisites in `.env`** (never commit it):
+* `PIPSYNC_MODE=postgres` and `DATABASE_URL`;
+* a private `AUTH_SECRET`;
+* your own `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from my.telegram.org;
+* `TELEGRAM_SESSION_ENCRYPTION_KEY`: 64 hex characters, unique, never the example key. Generate one with:
+
+  ```powershell
+  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+  ```
+
+  Changing this key makes stored sessions undecryptable. Disconnect first, then reconnect after changing it.
+
+**Connect** (dashboard, ADMIN only):
+1. Open **Telegram Discovery** and enter your phone number in E.164 format.
+2. Enter the code that Telegram sends to your app.
+3. If your account has two-step verification, enter the 2FA password.
+4. Channels sync automatically.
+
+**Limits.**
+* 3 code requests per hour per workspace and per IP.
+* 5 wrong codes or passwords invalidate the flow.
+* A flow expires after 10 minutes.
+* One sync per minute.
+* A new login is refused while an account is connected (`409 ALREADY_CONNECTED`); disconnect first.
+
+**Cancel** a pending login with the Cancel button. It wipes the encrypted flow state on the server.
+
+**Disconnect** with the Disconnect Account button. It:
+1. logs the session out at Telegram (best effort);
+2. deletes the connection and the discovered directory;
+3. disables (does not delete) the sources that came from it.
+
+Afterwards, check **Telegram → Settings → Devices** to confirm the session is gone.
+
+**If a session may have been exposed:** terminate it in Telegram's device list, then disconnect in BucksLink.
+
+**Never** put codes, 2FA passwords, session strings or the API hash in source code, logs, tickets or chat.
 
 ## Dashboard sign-in (added 2026-12-17)
 

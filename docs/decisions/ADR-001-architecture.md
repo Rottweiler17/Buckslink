@@ -1,6 +1,6 @@
 # ADR-001: Modular monolith with an isolated listener
 
-**Status:** Accepted — 2026-10-22
+**Status:** Accepted — 2026-10-22. **Superseded in part by [ADR-002](ADR-002-telegram-client-in-node-api.md) (2026-12-17):** Telegram code now runs in the Node API via GramJS, not in a Python/Telethon listener, and the API is no longer read-only. The remaining decisions (workspace monorepo, PostgreSQL as source of truth, no Redis, deterministic parsing, no AI) still stand.
 
 ## Context
 

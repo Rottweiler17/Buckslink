@@ -24,23 +24,27 @@ BucksLink's master specification and `AGENTS.md` prevail over public-reference p
 - Backend data contracts, migrations, filtering, authorization and audit precede dynamic UI. The immediate dashboard work belongs in Phase 1 after the source/message/signal query model exists.
 - Broker, billing, and MCP screens are later product areas; creating a screenshot-like page without the underlying permission/audit behavior is explicitly not parity.
 
-## Current Milestone Status
+## Current Milestone Status (updated 2026-12-17)
 
-- **Phase 0 (Proven Persistence Foundation):** Complete. Local PostgreSQL integration verified (`database/migrations/001_initial_schema.sql` and `002_signal_context_and_revisions.sql`).
-- **Phase 1 (Read-Only Observatory & Signal Intelligence - Milestone 2):** Complete. Deterministic signal interpretation, multi-signal context resolution, thread tracking, immutable revisions audit trail, REST signals endpoints, and Next.js "Structured Signals & Threads" observatory surface.
-- **Phase 5 (Simulation & Risk Policy Engine - Milestone 3):** Complete. Deterministic simulation-only position sizing, downward lotStep quantization, fail-closed policy enforcement (SL validity, per-trade ceiling, exposure, daily loss, spread), REST simulation endpoints, and interactive dashboard simulator.
+Repository milestone numbers differ from `Project.md` §16 (see [ADR-002](decisions/ADR-002-telegram-client-in-node-api.md#milestone-numbering-note)).
 
-## Single highest-priority next milestone
+| Repository milestone | Roadmap phase | Status |
+| --- | --- | --- |
+| M1: read-only observatory and dashboard | 0–1 | Complete |
+| M2: signal interpretation, context, revisions | 1 | Complete (fixture-fed) |
+| M3: simulation-only risk engine | 5 | Complete |
+| M4: identity, tenancy, RBAC | 2 | Complete. Hardened 2026-12-17: auth enforced by default, CSRF guards, dashboard sign-in. |
+| M5A: Telegram connection and channel discovery | 4 (connection and source picker only) | **Code complete and tested with the mock adapter; the real-account verification by the owner is pending.** See [milestone-5a-status.md](milestone-5a-status.md). |
+| M5B: Telegram message ingestion | 4 | **Not started; not approved.** |
 
-**Milestone 4: Identity, Tenancy & Compliance-Gated Ingestion Evaluation.**
+## Next milestone
 
-Implement multi-user workspace models, role-based authorization (RBAC), session tokens, and security audits before any network exposure. Perform formal legal and platform compliance re-review of Telegram terms of service for any personal account listener or webhook source.
+**Not selected.** The owner chooses the next milestone.
 
-Dependencies:
-1. Verified Milestone 3 deterministic simulation engine (Completed).
-2. Threat model and secret/session management policy.
-3. Formal Telegram compliance review document (`docs/compliance.md`).
+If the owner chooses **Milestone 5B (allowlisted message ingestion)**, its entry gate is:
+1. M5A closed: the real-account test passes, and the open decisions in `milestone-5a-status.md` are made.
+2. A formal re-review of the current Telegram API terms for passive reading of allowlisted channels, recorded in `compliance.md`.
+3. An ADR for the ingestion worker boundary (separate process; see ADR-002 consequences).
+4. A fix for audit finding D1: Postgres `ingest()` must be workspace-scoped.
 
-Out of scope: live MT5 execution, broker credentials, live trade order placement, and unauthorized Telegram scraping.
-
-
+Out of scope regardless: live MT5 execution, broker credentials, order placement, AI processing of Telegram data, and unauthorized scraping.

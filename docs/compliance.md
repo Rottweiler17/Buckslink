@@ -81,3 +81,47 @@ Before enabling live data ingestion or multi-tenant deployment, operators must s
 | **RBAC Enforcement** | Verify 401/403 fail-closed responses | `tests/auth-rbac.test.ts` | VERIFIED |
 | **Workspace Isolation** | Confirm zero cross-tenant leakage | `tests/auth-rbac.test.ts` | VERIFIED |
 | **Password & Secret Hygiene**| Confirm password hashes never leaked in API | Auth suite assertions | VERIFIED |
+
+---
+
+## 6. Milestone 5A Addendum: Telegram Account Connection & Discovery (2026-12-17)
+
+**Nature of this addendum.**
+* It documents what Milestone 5A actually does with Telegram data and how that maps to the gates above.
+* It is **not** a fresh legal or terms review. The current Telegram API Terms were **not** re-read for this update.
+* The pre-flight checklist in §5 records the M4-era review. Its "VERIFIED" entries do not cover 5A.
+
+### 6.1 What 5A does
+
+| Activity | Telegram data touched | Stored? |
+| --- | --- | --- |
+| Login (phone, code, optional 2FA) | Phone number, phone-code hash, pre-auth session | Phone number in plaintext. Flow state is AES-256-GCM encrypted and wiped on success, expiry, cancel or the 5th failed attempt. Codes and 2FA passwords are **never** stored or logged. |
+| Connected account | Telegram user ID, first name, username, authorized session | The session is AES-256-GCM encrypted with the workspace ID as associated data. The other fields are plaintext. |
+| Channel discovery | Dialog metadata for channels, supergroups and groups: ID, title, @username, type, creator/admin flags, send permission, member count | Yes, in `telegram_discovered_channels`. Private one-to-one chats are excluded. Each dialog's top message, which the API returns anyway, is **discarded and not stored**. |
+| Allowlisting | The chat ID and title chosen by the admin | Yes, in `telegram_sources`. |
+| Disconnect | Not applicable | The session is logged out at Telegram (best effort). The connection and the discovered directory are deleted. Sources from that directory are disabled; they are kept because stored records reference them. |
+
+**What 5A does not do:** read message history, subscribe to updates, poll, send messages, join or leave chats, forward content, or apply any AI/ML processing.
+
+### 6.2 Mapping to the existing gates
+
+| Gate | 5A status |
+| --- | --- |
+| §2.1 No AI/ML on Telegram data | Met. No AI code or calls exist. Metadata is used only for display and allowlisting. |
+| §2.2 Own `api_id` / `api_hash` | Operator responsibility, read from `.env`. Never committed or logged. |
+| §2.2 Session confidentiality | Met. Sessions are encrypted at rest and never returned by the API. Telegram routes are ADMIN-only, with authentication enforced. |
+| §2.2 Passive, allowlisted, legitimate membership | Discovery lists only dialogs the account already belongs to. No scraping, joining or bypassing. |
+| §2.2 Owner consent | Each login is started interactively by the account owner, who enters the code and password in their own dashboard. Nothing is automated. |
+
+### 6.3 Open compliance items
+
+1. **Formal re-review of the current Telegram API Terms.** It must be completed and recorded here **before Milestone 5B** (message ingestion) starts. It should cover:
+   * passive reading of allowlisted channels;
+   * retention of message content;
+   * the existing AI/ML prohibition.
+2. **Data retention and deletion policy.** Retention periods are not yet defined for:
+   * stored messages, once 5B exists;
+   * phone number and account profile fields;
+   * discovered-channel metadata.
+3. **Phone number at rest.** It is stored in plaintext and masked in API responses for non-ADMIN roles. Encryption at rest is an open owner decision.
+4. **User-facing privacy notice.** None exists yet. It is needed before anyone other than the owner connects an account.

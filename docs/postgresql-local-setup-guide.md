@@ -49,24 +49,33 @@ In `psql`, switch connection to the `buckslink` database:
 GRANT ALL ON SCHEMA public TO buckslink_dev;
 ```
 
-### Step 2.5: Apply the Initial Migration
-You can apply the migration file directly from `psql` using the forward-slash path:
+### Step 2.5: Apply All Five Migrations, in Order
+*(Updated 2026-12-17. This guide previously covered only 001.)* Run these in `psql` while connected to `buckslink`:
 ```sql
 \i D:/Trading/PipSync/database/migrations/001_initial_observatory.sql
+\i D:/Trading/PipSync/database/migrations/002_signal_context_and_revisions.sql
+\i D:/Trading/PipSync/database/migrations/003_workspaces_and_rbac.sql
+\i D:/Trading/PipSync/database/migrations/004_telegram_connections_and_channels.sql
+\i D:/Trading/PipSync/database/migrations/005_telegram_connection_attempt_count.sql
 ```
-*(If `\i` has any path escaping issue, you can simply open `001_initial_observatory.sql`, copy all lines, and paste them directly into the psql window).*
+* **001 only runs once**, on an empty database.
+* **003 seeds three development users** with a **public** password. Re-running it resets them. Change the admin password before connecting a real Telegram account (see [runbooks.md](runbooks.md)).
 
 ### Step 2.6: Verify Tables
-In `psql`, run:
-```sql
-\dt
-```
-You should see:
+In `psql`, run `\dt`. You should see **11 tables**:
 - `message_revisions`
 - `signal_revisions`
 - `signals`
+- `telegram_connections`
+- `telegram_discovered_channels`
 - `telegram_messages`
 - `telegram_sources`
+- `user_sessions`
+- `users`
+- `workspace_members`
+- `workspaces`
+
+Confirm migration 005 with `\d telegram_connections`: it must list `attempt_count`.
 
 ---
 
@@ -89,7 +98,12 @@ DATABASE_URL=postgresql://buckslink_dev:<YOUR_PASSWORD>@127.0.0.1:5432/buckslink
 
 API_HOST=127.0.0.1
 API_PORT=3001
+
+# Required in postgres mode: a private random secret of 32+ characters (see runbooks.md)
+AUTH_SECRET=<generated-locally>
 ```
+
+Telegram variables (`TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_ENCRYPTION_KEY`) are described in [runbooks.md](runbooks.md).
 
 > **Security Rule:** Never commit `.env` to Git. `.gitignore` already contains `.env` and `.env.*`, keeping your local credentials safe.
 
@@ -105,7 +119,7 @@ Set the temporary test environment variable and run the integration test:
 $env:PIPSYNC_TEST_DATABASE_URL = 'postgresql://buckslink_dev:<YOUR_PASSWORD>@127.0.0.1:5432/buckslink'
 npm run test:integration
 ```
-*(The test suite automatically creates a temporary test schema, runs the migration, verifies allowlisting, message insertion, deduplication, edits, rollback, listing, concurrency, and restart recovery, then drops the temporary schema).*
+*(The suite creates a temporary `pipsync_it_<uuid>` schema, applies all five migrations there, runs 16 tests, and drops the schema. `public` is never modified.)*
 
 ### Step 4.2: Start the API in PostgreSQL Mode
 ```powershell
@@ -120,4 +134,6 @@ Check `http://127.0.0.1:3001/health`. It should report:
   "storage": "ready"
 }
 ```
-And the Next.js dashboard at `http://localhost:3000` will dynamically update its badge to `POSTGRESQL MODE`!
+Start the dashboard with `npm run dev --workspace @pipsync/dashboard`, open `http://localhost:3000` and sign in. The badge shows `POSTGRESQL MODE`.
+
+Note: `/health` always reports `telegram: "not-connected"`. That field is static and does not reflect the Telegram connection; use the **Telegram Discovery** tab instead.
