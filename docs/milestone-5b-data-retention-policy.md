@@ -1,63 +1,74 @@
-# Milestone 5B — Data Retention & Deletion Policy (DRAFT, needs owner decisions)
+# Milestone 5B — Data Retention & Deletion Policy
 
 **Date:** 2026-12-17
-**Status:** **DRAFT.** It becomes binding when 5B is approved. The values marked **[DECIDE]** are proposals; the owner chooses.
+**Status:** **Approved by the owner on 2026-12-17** (decisions R1–R6 in §5). It is binding from the first real Telegram message that BucksLink stores.
 **Basis:**
-* The Content Licensing terms license Telegram data only "to the extent strictly required" to operate the service ([terms review](milestone-5b-telegram-terms-review.md) §2, Q1).
-* The terms say nothing about deletion handling, so conservative defaults apply.
+* The Content Licensing terms license Telegram data only "to the extent strictly required" ([terms review](milestone-5b-telegram-terms-review.md) §2, §8).
+* The terms say nothing about deletions, so conservative defaults apply.
 
 ## 1. Principles
 
-1. **Collect only what the signal pipeline needs**, from allowlisted chats only.
-2. **Keep raw text only as long as it is useful** for auditing a parsed signal. Keep the structured signal longer.
-3. **Respect deletions** made in Telegram.
-4. **Never use the data for AI/ML** (terms review C1), and never share it with third parties.
+1. **Collect only what the signal pipeline needs**, from allowlisted chats only (C2).
+2. **Keep Telegram-derived data for 90 days, then delete it**: text, messages *and* signals (R1, R2).
+3. **Respect deletions** made in Telegram, immediately.
+4. **Never use the data for AI/ML** (C1), and never share it with third parties.
 
-## 2. Data classes and retention
+## 2. Retention by data class
 
-| Data | Where | Proposed retention | Notes |
+| Data | Where | Retention | Notes |
 |---|---|---|---|
-| Message text and caption | `telegram_messages.content`, `message_revisions.content_snapshot` | **[DECIDE] 90 days** from receipt, then the text is purged (set to NULL) | Needed for parsing and for checking a signal against its source. After the purge the message row stays as a tombstone (IDs and timestamps) so that signal references remain valid. |
-| Media | Not stored | Never stored | Only the media *kind* is kept (photo, document). Images, files and bytes are never downloaded. |
-| Raw event metadata | `raw_event_metadata`, `event_metadata` | Same as the text; purged together with it | Minimised to IDs, timestamps and edit flags. No sender profile data. |
-| Sender identity | Not stored | Never stored | Channel posts carry no individual sender. For groups, **[DECIDE]**: store nothing (proposed), or a hashed sender ID only if needed to tell signal authors apart. |
-| Structured signals and revisions | `signals`, `signal_revisions` | **[DECIDE] kept until the owner deletes the workspace or source** | These are derived records: instrument, direction, prices, lifecycle. `signal_revisions.structured_interpretation` holds parsed fields and `evidence.spans`, which are verbatim excerpts. Spans count as message text and are purged with it, leaving the structured fields. |
-| Discovered-channel directory | `telegram_discovered_channels` | Until disconnect; refreshed on sync | Already implemented. |
-| Account profile (phone, name, username, user ID) | `telegram_connections` | Until disconnect | Already implemented. Phone at rest is an open decision (5A status §3). |
-| Ingest checkpoints and gap log | `telegram_ingest_state` (ADR-003) | Checkpoints until disconnect; gap events for 90 days | No message content. |
-| Application logs | stdout / log files | **[DECIDE] 30 days** | They already exclude message text, codes and session data. |
+| Message text and caption | `telegram_messages.content`, `message_revisions.content_snapshot` | **90 days** from receipt (R1) | See the purge rules in §4 |
+| Message records (IDs, timestamps) | `telegram_messages`, `message_revisions` | Deleted with the text after 90 days. A row survives only as a **tombstone** (no text or metadata) while a still-retained signal references it. | Foreign keys from `signals` and `signal_revisions` require this |
+| Raw event metadata | `raw_event_metadata`, `event_metadata` | Same as the text | Minimised to IDs, timestamps and edit flags |
+| Media | Not stored | Never | Only the media *kind* is recorded. Bytes are never downloaded. |
+| Sender identity in groups | Not stored | Never (R3) | Signals are tracked per chat, not per person |
+| Structured signals and signal revisions | `signals`, `signal_revisions` | **Deleted 90 days after the signal's last update** (R2) | Revisions include `evidence.spans`, which are verbatim excerpts, so they share the signal's lifetime. **Consequence the owner accepted:** no signal history older than about 90 days. |
+| Discovered-channel directory | `telegram_discovered_channels` | Until disconnect | Already implemented |
+| Account profile (phone, name, username, user ID) | `telegram_connections` | Until disconnect | Phone at rest is still an open decision (5A status §3) |
+| Ingest checkpoints | `telegram_ingest_state` (ADR-003) | Until disconnect | No message content |
+| Gap events | `telegram_ingest_state` / gap log | 90 days | No message content |
+| Application logs | stdout / log files | **30 days** (R6) | They already exclude message text, codes and session data |
 
 ## 3. Deletion handling
 
 | Event | Action |
 |---|---|
-| A message is deleted in Telegram, and the delete update is received | Purge its text, captions, metadata and evidence spans **immediately**; keep a tombstone. If the message was the root of a signal, set the signal's status to **`SOURCE_DELETED`**. **[DECIDE]** whether this is a new lifecycle status (proposed; it needs a migration) or `CANCELLED` with an explanation. |
-| A source is disabled (de-allowlisted) | Collection stops. Existing data follows the normal retention schedule. **[DECIDE]**: also purge its text immediately? Proposed: no, normal schedule. |
-| Telegram disconnect | Already: the session, directory and connection are deleted and sources are disabled. Stored messages follow normal retention. |
-| The owner requests erasure of a source | A new admin action purges every message and revision of that source and deletes its signals. It needs a UI and an audit-log entry, so it is in **5B scope**. |
-| Workspace deletion | Not supported today. `workspaces` cascades to members, sessions, connections and discovered channels, **but** `telegram_sources.workspace_id` has no `ON DELETE CASCADE`, and messages and signals reference sources. A workspace-erasure procedure, or a migration adding cascades, is needed. **[DECIDE]** whether that is in 5B scope. |
+| A message is deleted in Telegram, and the delete update is received | Its text, captions, metadata and evidence spans are purged **immediately**, leaving a tombstone. If it was the **root** of a signal, the signal's status becomes the **new `SOURCE_DELETED`** lifecycle status (R4). This needs a migration in 5B (extending the `signal_status` enum). The signal then expires under the normal 90-day rule. |
+| A source is disabled (de-allowlisted) | Collection stops immediately. Stored data follows the **normal 90-day schedule** (R5). |
+| Telegram disconnect | As already implemented: session, directory and connection deleted; sources disabled. Stored messages and signals follow the 90-day schedule. |
+| The owner asks to erase a source | **Out of 5B scope** unless the owner adds it. The 90-day expiry already bounds the data. |
+| Workspace deletion | **Out of 5B scope.** Not supported today: `telegram_sources.workspace_id` has no `ON DELETE CASCADE`. |
 
-**Edits.** Every revision is kept for the audit trail, within the same text-retention window.
+**Edits.** Every revision is kept, for the same 90 days.
 
 ## 4. Enforcement (5B implementation items)
 
-1. A daily retention job, in the worker or a separate script, purges text older than the retention window in batches. It logs counts only.
-2. A delete-update handler in the worker (ADR-003 §3).
-3. Integration tests covering:
-   * the purge keeps the tombstone and the signal;
-   * deletion purges immediately;
-   * no text remains after the purge in messages, revisions or evidence spans.
-4. The dashboard shows "content purged" or "deleted at source" where text is gone.
+A **daily retention job** (in the worker, per ADR-003) does the following in batches. It logs counts only.
 
-## 5. Owner decisions needed
+1. **Delete expired signals:** signals with `updated_at` older than 90 days, together with their `signal_revisions`.
+2. **Delete expired messages:** messages received more than 90 days ago that are no longer referenced by any remaining signal or signal revision, together with their `message_revisions`.
+3. **Tombstone the rest:** messages older than 90 days that are still referenced by a remaining (recently updated) signal get their text, captions, metadata and revision snapshots set to NULL.
+4. **Prune gap events** older than 90 days.
 
-| # | Decision | Proposed |
+**Event handlers and tests.**
+* A **delete-update handler** in the worker purges immediately and applies `SOURCE_DELETED` (ADR-003 §3).
+* **Integration tests** must prove:
+  * expired signals and messages are removed;
+  * referenced messages are tombstoned;
+  * remote deletion purges immediately and sets `SOURCE_DELETED`;
+  * after a purge, no message text remains in messages, revisions or evidence spans.
+
+**Dashboard.** It shows "content expired" or "deleted at source" where text is gone.
+
+## 5. Owner decisions (2026-12-17)
+
+| # | Decision | Chosen |
 |---|---|---|
-| R1 | Message text retention | 90 days |
-| R2 | Signal retention | Until the owner deletes |
-| R3 | Group sender identity | Store nothing |
-| R4 | Status for a signal whose source message was deleted | New `SOURCE_DELETED` status |
-| R5 | Purge immediately when a source is disabled? | No |
-| R6 | Log retention | 30 days |
+| R1 | Message text retention | **90 days** |
+| R2 | Signal retention | **90 days after the signal's last update** (same window as the text). The owner chose this over the proposed "keep until deleted". |
+| R3 | Group sender identity | **Store nothing** |
+| R4 | Status for a signal whose source message was deleted | **New `SOURCE_DELETED` status** (needs a migration) |
+| R5 | Purge immediately when a source is disabled | **No**, the normal schedule applies |
+| R6 | Log retention | **30 days** |
 
-**Owner sign-off:** ☐ Approved ☐ Approved with changes. Date: ____
+**Owner sign-off:** ☑ Approved, 2026-12-17.

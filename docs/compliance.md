@@ -115,13 +115,10 @@ Before enabling live data ingestion or multi-tenant deployment, operators must s
 
 ### 6.3 Open compliance items
 
-1. **Formal re-review of the current Telegram API Terms.** A **draft** was prepared on 2026-12-17: [milestone-5b-telegram-terms-review.md](milestone-5b-telegram-terms-review.md). It awaits owner sign-off. It must be completed and recorded here **before Milestone 5B** (message ingestion) starts. It should cover:
+1. **Formal re-review of the current Telegram API Terms.** ✅ Completed and **signed off by the owner on 2026-12-17**: [milestone-5b-telegram-terms-review.md](milestone-5b-telegram-terms-review.md). Conditions C1–C8 apply to 5B. It must be completed and recorded here **before Milestone 5B** (message ingestion) starts. It should cover:
    * passive reading of allowlisted channels;
    * retention of message content;
    * the existing AI/ML prohibition.
-2. **Data retention and deletion policy.** Retention periods are not yet defined for:
-   * stored messages, once 5B exists;
-   * phone number and account profile fields;
-   * discovered-channel metadata.
+2. ✅ **Data retention and deletion policy:** approved 2026-12-17 ([milestone-5b-data-retention-policy.md](milestone-5b-data-retention-policy.md)). It sets 90 days for messages and signals, and 30 days for logs. Account profile fields and discovered-channel metadata are kept until disconnect.
 3. **Phone number at rest.** It is stored in plaintext and masked in API responses for non-ADMIN roles. Encryption at rest is an open owner decision.
 4. **User-facing privacy notice.** None exists yet. It is needed before anyone other than the owner connects an account.

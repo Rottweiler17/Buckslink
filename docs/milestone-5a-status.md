@@ -55,7 +55,9 @@ These are not blockers for closing 5A, but each needs an answer.
 ## 4. Gate for the next milestone (if 5B, message ingestion, is chosen)
 
 1. ~~5A is closed (§2).~~ ✅ Done 2026-12-17.
-2. The formal Telegram API Terms re-review is recorded (compliance §6.3).
-3. An ADR records the ingestion worker boundary (ADR-002 consequences).
+2. ~~The formal Telegram API Terms re-review is recorded.~~ ✅ Signed off 2026-12-17.
+3. ~~An ADR records the ingestion worker boundary.~~ ✅ ADR-003 accepted 2026-12-17.
 4. ~~**Fix D1:** PostgreSQL `ingest()` must be workspace-scoped.~~ ✅ Done 2026-12-17 ([report](hardening-d1-s4-s5-s6-completion-report.md)).
-5. A data-retention policy covers message content.
+5. ~~A data-retention policy covers message content.~~ ✅ Approved 2026-12-17.
+
+**All 5B entry gates are met.** Starting 5B implementation still needs the owner's explicit go-ahead.

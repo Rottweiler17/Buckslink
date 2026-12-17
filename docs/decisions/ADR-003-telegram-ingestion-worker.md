@@ -1,6 +1,11 @@
 # ADR-003: Telegram ingestion worker (Milestone 5B)
 
-**Status:** **Proposed.** It is not accepted until the owner approves 5B and signs off the [terms review](../milestone-5b-telegram-terms-review.md).
+**Status:** **Accepted by the owner on 2026-12-17**, together with the signed-off [terms review](../milestone-5b-telegram-terms-review.md) and [retention policy](../milestone-5b-data-retention-policy.md).
+
+**Owner-confirmed parameters:**
+* gap catch-up is bounded at **24 hours / 500 messages per chat**;
+* ingestion uses the owner's **main account, listen only** (terms review §8 Q3);
+* migration 006 (`telegram_ingest_state`) and the `SOURCE_DELETED` status migration are **approved in principle**. Their SQL is reviewed when implementation starts.
 **Depends on:** [ADR-002](ADR-002-telegram-client-in-node-api.md) (GramJS in Node), [data-retention policy](../milestone-5b-data-retention-policy.md).
 
 ## Context
@@ -40,7 +45,9 @@ The ingestion path already exists and is tested:
 1. A pure normalizer turns the event into a `TelegramMessageEvent`: text or caption, IDs, reply-to, timestamps, and media *kind* only (never the media bytes).
 2. `repository.ingest(event, workspaceId)` stores it.
 
-**Deletions** follow the retention policy (content purge plus a tombstone).
+**Deletions** follow the retention policy: an immediate content purge plus a tombstone, and `SOURCE_DELETED` when the deleted message was a signal root.
+
+**Retention job.** The worker also runs the daily 90-day retention job (retention policy §4).
 
 ### 4. Forbidden operations (terms review C3 and C6), enforced by a test
 

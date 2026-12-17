@@ -1,7 +1,7 @@
-# Milestone 5B — Telegram Terms Review (DRAFT, needs owner sign-off)
+# Milestone 5B — Telegram Terms Review (signed off 2026-12-17)
 
 **Date:** 2026-12-17
-**Status:** **DRAFT.** This is an engineering compliance review, **not legal advice**. Owner sign-off is required before any 5B code. Consider legal advice for the open questions in §4.
+**Status:** **SIGNED OFF by the owner on 2026-12-17** (see §8). This is an engineering compliance review, **not legal advice**. Legal advice is still recommended for Q2.
 
 **Proposed 5B scope being reviewed.**
 * The owner's **own** Telegram account, connected through BucksLink's own `api_id`.
@@ -77,9 +77,9 @@ Because the terms are silent, the conservative defaults below apply.
 | A1 | ~~Add the Telegram-API transparency notice to the dashboard (2.2).~~ ✅ Done 2026-12-17: a notice on the sign-in screen, plus a "How BucksLink uses Telegram" panel on the Telegram tab (what is stored, what is not done, security, disconnect). |
 | A2 | ~~Confirm that no Telegram logo or trademark is used in the UI (2.4).~~ ✅ Checked 2026-12-17: no Telegram logo, SVG or telegram.org image assets in `apps/dashboard/app`. |
 | A3 | ~~Read the Telegram Security Guidelines (1.1) and record any requirements.~~ ✅ Done 2026-12-17; see §6. |
-| A4 | Owner signs off on §3 conditions C1–C8 and answers Q1–Q3 |
+| A4 | ~~Owner signs off on §3 conditions C1–C8 and answers Q1–Q3.~~ ✅ Done 2026-12-17 (§8). |
 
-**Owner sign-off:** ☐ Approved ☐ Approved with changes ☐ Not approved. Date: ____
+**Owner sign-off:** ☑ Approved, 2026-12-17. Decisions are recorded in §8.
 
 
 ## 6. Security Guidelines review (A3, 2026-12-17)
@@ -132,3 +132,20 @@ Because the terms are silent, the conservative defaults below apply.
 * `postcss` (via next): high, needs Next 16 or an override;
 * `zod` 3: high, needs the v4 major; mitigated by the 16 KB body cap;
 * `semver` (transitive): moderate, `npm audit fix`, non-breaking.
+
+## 8. Owner decisions (2026-12-17)
+
+These were given by the owner in a guided walkthrough with Claude.
+
+| Item | Decision |
+|---|---|
+| **C1–C8** | **Accepted in full.** These are now 5B acceptance criteria. |
+| **Q1 — storing message text** | Text is stored only as long as strictly needed: **90 days**, then erased (see retention policy R1). |
+| **Q2 — sponsored messages (3.3)** | **Keep showing raw message text** in the dashboard, visible only to signed-in members of the owner's own workspace, for checking signals. Clause 3.3 is treated as **not applicable** to this personal, non-feed tool. **Revisit** if anyone other than the owner ever uses BucksLink. Legal advice is still recommended. |
+| **Q3 — account risk** | **Main account, listen only.** The owner has a single Telegram account, which is a member of the private channels to be monitored. The owner **accepts** Telegram's monitoring of third-party-client logins. Mitigations: listen only (C3, C6), minimal call volume, ingestion off by default, appeals via recover@telegram.org. |
+
+**Alternative considered and rejected.** Copying or forwarding messages from private channels into a group the owner controls. Reasons:
+* it would **increase** activity on the same observed account, because the account would read *and* send;
+* it would bypass the forwarding and saving restrictions of protected channels;
+* republishing paid content risks breaching channel rules and copyright;
+* it violates condition **C6** (no sending or forwarding).

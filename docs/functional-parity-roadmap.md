@@ -35,7 +35,7 @@ Repository milestone numbers differ from `Project.md` §16 (see [ADR-002](decisi
 | M3: simulation-only risk engine | 5 | Complete |
 | M4: identity, tenancy, RBAC | 2 | Complete. Hardened 2026-12-17: auth enforced by default, CSRF guards, dashboard sign-in. |
 | M5A: Telegram connection and channel discovery | 4 (connection and source picker only) | **✅ Closed 2026-12-17.** The real-account test passed. See [milestone-5a-status.md](milestone-5a-status.md). |
-| M5B: Telegram message ingestion | 4 | **Not started; not approved.** |
+| M5B: Telegram message ingestion | 4 | **Entry gates met on 2026-12-17** (terms signed off, ADR-003 accepted, retention approved, D1 fixed). **Implementation not started; awaiting the owner's go-ahead.** |
 
 ## Next milestone
 
