@@ -112,14 +112,24 @@ All API responses attach mandatory security headers:
 - `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`: Attached in production mode.
 
 ### CORS Policy
-- Configurable via `CORS_ALLOWED_ORIGINS`.
-- When specific origins are configured (e.g. `https://app.buckslink.com`), incoming requests matching the origin receive `Access-Control-Allow-Origin: <origin>` and `Vary: Origin`.
-- Wildcard `*` is supported for local development.
+- Configurable via `CORS_ALLOWED_ORIGINS` (comma-separated).
+- **Default (2026-12-17): `http://localhost:3000,http://127.0.0.1:3000`.** The previous default of `*` was removed; a wildcard must now be configured explicitly.
+- A request whose `Origin` matches receives `Access-Control-Allow-Origin: <origin>` and `Vary: Origin`.
+
+### Authentication Defaults
+- `AUTH_ENFORCED` defaults to **true** (`services/api/src/config.ts`, `createObservatoryApi`). Anonymous requests receive `401`.
+- `AUTH_ENFORCED=false` (anonymous requests treated as workspace ADMIN) is accepted **only in fixture mode**; postgres mode refuses to start with it.
+- Postgres mode also refuses the built-in development `AUTH_SECRET` or any secret shorter than 32 characters.
+- Boolean environment flags (`AUTH_ENFORCED`, `TRUST_PROXY`) are parsed strictly: `true/false, 1/0, yes/no, on/off`. (Previously `z.coerce.boolean()` turned the string `"false"` into `true`.)
 
 ### CSRF Protections
-- The BucksLink API utilizes `Authorization: Bearer <token>` headers exclusively.
-- Ambient credentials (cookies, basic auth) are not accepted on protected data endpoints.
-- Because browser cross-site requests cannot automatically attach custom `Authorization` headers without explicit CORS preflight authorization, ambient cookie CSRF attacks are fundamentally mitigated.
+Layered, because `AUTH_ENFORCED=false` fixture mode has no bearer token to rely on:
+1. **API mutation guard** (`checkMutationGuards` in `services/api/src/server.ts`), applied to every POST/PUT/PATCH/DELETE:
+   - A request carrying an `Origin` header that is not in `CORS_ALLOWED_ORIGINS` is refused with `403 ORIGIN_NOT_ALLOWED`. Server-to-server callers (the dashboard proxy) send no `Origin`.
+   - A request with a body must declare `Content-Type: application/json`, otherwise `415 UNSUPPORTED_MEDIA_TYPE`. This blocks cross-site "simple" requests (text/plain, form encodings) that need no CORS preflight.
+2. **Bearer tokens on the API.** Browsers cannot attach a custom `Authorization` header cross-site without a CORS preflight, which only allowed origins pass.
+3. **Dashboard session cookie.** The dashboard stores the API token only in the `buckslink_session` cookie: `httpOnly`, `SameSite=Strict`, `Secure` in production, expiring with the API session. Browser JavaScript never sees the token, and nothing is written to localStorage or sessionStorage.
+4. **Dashboard origin check** (`apps/dashboard/lib/api-proxy.ts`, `isSameOriginRequest`). Because SameSite treats other ports on the same host (for example `localhost:8080`) as "same-site", every state-changing dashboard route also requires `Sec-Fetch-Site: same-origin` (when sent) and an `Origin` whose host equals the dashboard host. Otherwise it returns `403 ORIGIN_NOT_ALLOWED`.
 
 ---
 

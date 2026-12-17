@@ -27,7 +27,13 @@ import {
   GramJsTelegramClientAdapter,
   MockTelegramClientAdapter,
 } from '../../telegram-listener/src/telegram-client-adapter.js';
-import { DEFAULT_AUTH_SECRET, DEFAULT_TELEGRAM_SESSION_KEY, parseConfiguration, type ApiConfiguration } from './config.js';
+import {
+  DEFAULT_AUTH_SECRET,
+  DEFAULT_CORS_ALLOWED_ORIGINS,
+  DEFAULT_TELEGRAM_SESSION_KEY,
+  parseConfiguration,
+  type ApiConfiguration,
+} from './config.js';
 
 const messageQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
 const signalQuery = z.object({
@@ -121,8 +127,7 @@ function getSecurityAndCorsHeaders(configuration?: Partial<ApiConfiguration>, re
     headers['strict-transport-security'] = 'max-age=63072000; includeSubDomains; preload';
   }
 
-  const rawOrigins = configuration?.CORS_ALLOWED_ORIGINS || '*';
-  const configuredOrigins = rawOrigins.split(',').map((o) => o.trim()).filter(Boolean);
+  const configuredOrigins = parseAllowedOrigins(configuration);
   if (configuredOrigins.includes('*')) {
     headers['access-control-allow-origin'] = '*';
   } else if (requestOrigin && configuredOrigins.includes(requestOrigin)) {
@@ -133,6 +138,46 @@ function getSecurityAndCorsHeaders(configuration?: Partial<ApiConfiguration>, re
   }
 
   return headers;
+}
+
+function parseAllowedOrigins(configuration?: Partial<ApiConfiguration>): string[] {
+  const rawOrigins = configuration?.CORS_ALLOWED_ORIGINS || DEFAULT_CORS_ALLOWED_ORIGINS;
+  return rawOrigins.split(',').map((o) => o.trim()).filter(Boolean);
+}
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/**
+ * Cross-site request forgery guard for state-changing requests.
+ * - A browser always sends `Origin` on cross-origin POST/PUT; it must be an allowed origin.
+ *   Server-to-server callers (the dashboard proxy) send no Origin and are unaffected.
+ * - A request that carries a body must declare `application/json`, so a cross-site
+ *   "simple" request (text/plain or form encoding, no preflight) is never parsed.
+ * Returns an error descriptor, or undefined when the request may proceed.
+ */
+export function checkMutationGuards(
+  request: IncomingMessage,
+  configuration?: Partial<ApiConfiguration>,
+): { status: number; code: string; error: string } | undefined {
+  if (!MUTATING_METHODS.has(request.method ?? '')) return undefined;
+
+  const origin = request.headers['origin'];
+  if (typeof origin === 'string' && origin.length > 0) {
+    const allowed = parseAllowedOrigins(configuration);
+    if (!allowed.includes('*') && !allowed.includes(origin)) {
+      return { status: 403, code: 'ORIGIN_NOT_ALLOWED', error: 'request origin is not allowed' };
+    }
+  }
+
+  const contentLength = Number(request.headers['content-length'] ?? '0');
+  const hasBody = (Number.isFinite(contentLength) && contentLength > 0) || request.headers['transfer-encoding'] !== undefined;
+  if (hasBody) {
+    const contentType = String(request.headers['content-type'] ?? '').toLowerCase();
+    if (!contentType.startsWith('application/json')) {
+      return { status: 415, code: 'UNSUPPORTED_MEDIA_TYPE', error: 'request body must be application/json' };
+    }
+  }
+  return undefined;
 }
 
 function json(
@@ -265,10 +310,10 @@ export function createObservatoryApi(
     API_PORT: options.API_PORT ?? 3001,
     DATABASE_URL: options.DATABASE_URL,
     AUTH_SECRET: options.AUTH_SECRET ?? DEFAULT_AUTH_SECRET,
-    AUTH_ENFORCED: options.AUTH_ENFORCED ?? false,
+    AUTH_ENFORCED: options.AUTH_ENFORCED ?? true,
     AUTH_RATE_LIMIT_WINDOW_MS: options.AUTH_RATE_LIMIT_WINDOW_MS ?? 60_000,
     AUTH_RATE_LIMIT_MAX_ATTEMPTS: options.AUTH_RATE_LIMIT_MAX_ATTEMPTS ?? 5,
-    CORS_ALLOWED_ORIGINS: options.CORS_ALLOWED_ORIGINS ?? '*',
+    CORS_ALLOWED_ORIGINS: options.CORS_ALLOWED_ORIGINS ?? DEFAULT_CORS_ALLOWED_ORIGINS,
     TELEGRAM_API_ID: options.TELEGRAM_API_ID,
     TELEGRAM_API_HASH: options.TELEGRAM_API_HASH,
     TELEGRAM_SESSION_ENCRYPTION_KEY: options.TELEGRAM_SESSION_ENCRYPTION_KEY ?? DEFAULT_TELEGRAM_SESSION_KEY,
@@ -296,6 +341,11 @@ export function createObservatoryApi(
       return;
     }
     const url = new URL(request.url ?? '/', `http://${configuration.API_HOST}`);
+
+    const guardFailure = checkMutationGuards(request, configuration);
+    if (guardFailure) {
+      return send(guardFailure.status, { error: guardFailure.error, code: guardFailure.code });
+    }
 
     // Auth Route: Login
     if (url.pathname === '/api/auth/login' && request.method === 'POST') {
@@ -502,7 +552,7 @@ export function createObservatoryApi(
 
     // Auth Route: Reset Password Foundation
     if (url.pathname === '/api/auth/reset-password' && request.method === 'POST') {
-      const clientIp = request.socket.remoteAddress || 'unknown';
+      const clientIp = extractClientIp(request, configuration.TRUST_PROXY);
       const rateLimitMax = configuration?.AUTH_RATE_LIMIT_MAX_ATTEMPTS ?? 5;
       const rateLimitWindow = configuration?.AUTH_RATE_LIMIT_WINDOW_MS ?? 60_000;
       const rateLimitCheck = loginRateLimiter.check(
@@ -1119,7 +1169,10 @@ async function main(): Promise<void> {
   const shutdown = (): void => { server.close(() => { void repository.close().finally(() => process.exit(0)); }); };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
-  server.listen(configuration.API_PORT, configuration.API_HOST, () => console.log(`PipSync read-only API listening on http://${configuration.API_HOST}:${configuration.API_PORT}`));
+  if (!configuration.AUTH_ENFORCED) {
+    console.warn('WARNING: AUTH_ENFORCED=false. Unauthenticated requests are treated as workspace ADMIN (fixture mode only).');
+  }
+  server.listen(configuration.API_PORT, configuration.API_HOST, () => console.log(`BucksLink API listening on http://${configuration.API_HOST}:${configuration.API_PORT} (mode: ${configuration.PIPSYNC_MODE}, auth enforced: ${configuration.AUTH_ENFORCED})`));
 }
 
 if (process.argv[1]?.replace(/\\/g, '/').endsWith('/services/api/src/server.ts')) {

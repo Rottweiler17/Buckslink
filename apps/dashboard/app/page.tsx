@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { LoginScreen, type SessionIdentity } from './login-screen';
 
 interface PriceRange {
   min: string;
@@ -148,6 +149,51 @@ const DEFAULT_SOURCES: SourceRecord[] = [
 ];
 
 export default function ObservatoryDashboard() {
+  // Session state: the token itself lives in an httpOnly cookie managed by /api/auth/*.
+  const [authStatus, setAuthStatus] = useState<'checking' | 'signed-out' | 'signed-in'>('checking');
+  const [identity, setIdentity] = useState<SessionIdentity | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  const markSignedOut = useCallback((notice: string | null) => {
+    setIdentity(null);
+    setAuthNotice(notice);
+    setAuthStatus('signed-out');
+  }, []);
+
+  const checkSession = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/me', { cache: 'no-store' });
+      if (res.ok) {
+        setIdentity(await res.json());
+        setAuthNotice(null);
+        setAuthStatus('signed-in');
+        return;
+      }
+      markSignedOut(res.status === 503 ? 'The BucksLink API is unavailable. Start it, then sign in.' : null);
+    } catch {
+      markSignedOut('The BucksLink API is unavailable. Start it, then sign in.');
+    }
+  }, [markSignedOut]);
+
+  useEffect(() => {
+    void checkSession();
+  }, [checkSession]);
+
+  /** fetch() for authenticated dashboard routes: a 401 returns the user to the sign-in screen. */
+  const apiFetch = useCallback(async (input: string, init?: RequestInit): Promise<Response> => {
+    const res = await fetch(input, init);
+    if (res.status === 401) markSignedOut('Your session has expired or was revoked. Please sign in again.');
+    return res;
+  }, [markSignedOut]);
+
+  const handleSignOut = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } finally {
+      markSignedOut('You have been signed out.');
+    }
+  };
+
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [messages, setMessages] = useState<StoredMessage[]>([]);
   const [signals, setSignals] = useState<StoredSignal[]>([]);
@@ -189,7 +235,7 @@ export default function ObservatoryDashboard() {
     if (!sig.instrument || !sig.direction) return;
     setSimulatingId(sig.id);
     try {
-      const res = await fetch('/api/simulation/evaluate', {
+      const res = await apiFetch('/api/simulation/evaluate', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -237,8 +283,8 @@ export default function ObservatoryDashboard() {
       // Fetch health, messages, and signals in parallel
       const [healthRes, messagesRes, signalsRes] = await Promise.all([
         fetch('/api/health'),
-        fetch(`/api/messages?limit=${limit}`),
-        fetch(`/api/signals?limit=${limit}`),
+        apiFetch(`/api/messages?limit=${limit}`),
+        apiFetch(`/api/signals?limit=${limit}`),
       ]);
 
       const healthData: HealthResponse = await healthRes.json();
@@ -262,9 +308,9 @@ export default function ObservatoryDashboard() {
       // Fetch Telegram connection & discovered channels & persistent sources
       try {
         const [connRes, chanRes, sourcesRes] = await Promise.all([
-          fetch('/api/telegram/connection'),
-          fetch('/api/telegram/channels'),
-          fetch('/api/sources'),
+          apiFetch('/api/telegram/connection'),
+          apiFetch('/api/telegram/channels'),
+          apiFetch('/api/sources'),
         ]);
         if (connRes.ok) {
           const connData = await connRes.json();
@@ -315,20 +361,21 @@ export default function ObservatoryDashboard() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [limit]);
+  }, [limit, apiFetch]);
 
   useEffect(() => {
+    if (authStatus !== 'signed-in') return;
     fetchData();
-  }, [fetchData]);
+  }, [fetchData, authStatus]);
 
   // Auto-refresh timer
   useEffect(() => {
-    if (!autoRefresh) return;
+    if (!autoRefresh || authStatus !== 'signed-in') return;
     const interval = setInterval(() => {
       fetchData(true);
     }, 5000);
     return () => clearInterval(interval);
-  }, [autoRefresh, fetchData]);
+  }, [autoRefresh, fetchData, authStatus]);
 
   // Handle Source Allowlist Form Submission (PUT /api/sources)
   const handleSourceSubmit = async (e: React.FormEvent) => {
@@ -344,7 +391,7 @@ export default function ObservatoryDashboard() {
     }
 
     try {
-      const response = await fetch('/api/sources', {
+      const response = await apiFetch('/api/sources', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -393,7 +440,7 @@ export default function ObservatoryDashboard() {
     setTgFeedback(null);
     setTgAuthLoading(true);
     try {
-      const res = await fetch('/api/telegram/auth/send-code', {
+      const res = await apiFetch('/api/telegram/auth/send-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phoneNumber: tgPhone.trim() }),
@@ -420,7 +467,7 @@ export default function ObservatoryDashboard() {
     setTgFeedback(null);
     setTgAuthLoading(true);
     try {
-      const res = await fetch('/api/telegram/auth/sign-in', {
+      const res = await apiFetch('/api/telegram/auth/sign-in', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -451,7 +498,7 @@ export default function ObservatoryDashboard() {
     if (typeof window !== 'undefined' && !window.confirm('Are you sure you want to disconnect this Telegram account?')) return;
     setTgFeedback(null);
     try {
-      const res = await fetch('/api/telegram/connection/disconnect', { method: 'POST' });
+      const res = await apiFetch('/api/telegram/connection/disconnect', { method: 'POST' });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error || 'Failed to disconnect account.');
@@ -471,7 +518,7 @@ export default function ObservatoryDashboard() {
     setIsSyncingChannels(true);
     setTgFeedback(null);
     try {
-      const res = await fetch('/api/telegram/channels/sync', { method: 'POST' });
+      const res = await apiFetch('/api/telegram/channels/sync', { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || data.error || 'Failed to synchronize channel directory.');
       setDiscoveredChannels(data.channels || []);
@@ -489,7 +536,7 @@ export default function ObservatoryDashboard() {
       prev.map((c) => (c.telegramChatId === telegramChatId ? { ...c, isSelected: nextSelected } : c))
     );
     try {
-      const res = await fetch('/api/telegram/channels/select', {
+      const res = await apiFetch('/api/telegram/channels/select', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ telegramChatId, selected: nextSelected }),
@@ -572,6 +619,18 @@ export default function ObservatoryDashboard() {
     }
   };
 
+  if (authStatus === 'checking') {
+    return (
+      <div className="login-shell" role="status" aria-live="polite">
+        <p className="brand-subtitle">Checking session…</p>
+      </div>
+    );
+  }
+
+  if (authStatus === 'signed-out') {
+    return <LoginScreen notice={authNotice} onSignedIn={() => void checkSession()} />;
+  }
+
   return (
     <div className="app-container">
       {/* Top Header */}
@@ -614,6 +673,15 @@ export default function ObservatoryDashboard() {
           </div>
 
           <div className="header-controls">
+            {identity && (
+              <span className="session-chip" title={`Workspace: ${identity.workspace.name}`}>
+                <strong>{identity.user.email}</strong>
+                <span className="session-role">{identity.role}</span>
+              </span>
+            )}
+            <button className="btn-refresh" onClick={handleSignOut} title="Sign out and revoke this session">
+              Sign out
+            </button>
             <label className="auto-refresh-toggle" title="Poll API every 5 seconds">
               <input
                 type="checkbox"

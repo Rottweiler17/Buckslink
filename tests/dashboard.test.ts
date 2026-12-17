@@ -122,17 +122,19 @@ test('dashboard API contract: source allowlist validation and upsert', async () 
   });
 });
 
-test('dashboard API contract: CORS and OPTIONS preflight response are enabled', async () => {
+test('dashboard API contract: CORS defaults to the local dashboard origin, never a wildcard', async () => {
   const repository = await createRuntimeRepository(fixtureConfig);
   await withApiServer(repository, async (baseUrl) => {
     const preflight = await fetch(`${baseUrl}/api/messages`, {
       method: 'OPTIONS',
+      headers: { origin: 'http://localhost:3000' },
     });
     assert.equal(preflight.status, 204);
-    assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
+    assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://localhost:3000');
     assert.ok(preflight.headers.get('access-control-allow-methods')?.includes('GET'));
 
-    const getRes = await fetch(`${baseUrl}/health`);
-    assert.equal(getRes.headers.get('access-control-allow-origin'), '*');
+    const foreign = await fetch(`${baseUrl}/health`, { headers: { origin: 'https://evil.example' } });
+    assert.notEqual(foreign.headers.get('access-control-allow-origin'), '*');
+    assert.notEqual(foreign.headers.get('access-control-allow-origin'), 'https://evil.example');
   });
 });

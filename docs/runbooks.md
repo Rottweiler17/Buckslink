@@ -23,3 +23,18 @@ The test did not run against PostgreSQL in this workspace because no PostgreSQL 
 ## Telegram session procedure (not yet implemented)
 
 Complete the compliance gate, use the account owner's own `api_id` and `api_hash`, execute interactive local authorization on the machine hosting the listener, then restrict the session file to that service account. Do not use session strings, verification codes, passwords or API hashes in source code, terminals captured in logs, or support chat. Revoke a session through Telegram's active sessions on exposure.
+
+## Dashboard sign-in (added 2026-12-17)
+
+The dashboard requires a workspace sign-in. The API enforces authentication by default.
+
+- **Fixture mode:** sign in with a seeded synthetic account from `services/telegram-listener/src/fixture-repository.ts` (for example the `admin@buckslink.local` ADMIN account).
+- **Postgres mode:** the API refuses to start until `.env` contains a private `AUTH_SECRET` of 32+ characters. Generate it locally without displaying it:
+
+  ```powershell
+  node -e "require('fs').appendFileSync('.env', '\nAUTH_SECRET=' + require('crypto').randomBytes(48).toString('hex') + '\n')"
+  ```
+
+  Sign in with a user seeded by migration 003. The seeded development password is public, so change it via `POST /api/auth/change-password` before connecting a real Telegram account. Re-applying migration 003 resets the seeded passwords.
+- Changing `AUTH_SECRET` invalidates all existing sessions.
+- Sign out with the header button. It revokes the session server-side and clears the `buckslink_session` cookie.

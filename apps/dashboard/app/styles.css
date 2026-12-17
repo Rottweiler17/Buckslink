@@ -1405,3 +1405,75 @@ body {
   border-color: var(--border-focus);
 }
 
+
+/* ---------- Sign-in ---------- */
+.login-shell {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 400px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 32px;
+}
+
+.login-alert {
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+
+.login-alert-error {
+  background: var(--color-sell-bg);
+  border: 1px solid var(--color-sell-border);
+  color: var(--color-sell);
+}
+
+.login-alert-info {
+  background: var(--color-info-bg);
+  border: 1px solid var(--border-accent);
+  color: var(--text-secondary);
+}
+
+.login-submit {
+  width: 100%;
+  justify-content: center;
+}
+
+.login-footnote {
+  margin-top: 20px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.session-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.session-chip strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.session-role {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-accent);
+  color: var(--color-brand);
+}
