@@ -156,11 +156,14 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
     return res.rows.map(sourceFromRow);
   }
 
-  async ingest(event: TelegramMessageEvent): Promise<IngestedMessage | undefined> {
+  async ingest(event: TelegramMessageEvent, workspaceId = DEFAULT_WORKSPACE_ID): Promise<IngestedMessage | undefined> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const source = await client.query<Pick<DbSource, 'id' | 'enabled'>>(`SELECT id, enabled FROM ${this.tables.sources} WHERE telegram_chat_id = $1 FOR UPDATE`, [event.sourceTelegramChatId]);
+      // Workspace-scoped (audit D1): several workspaces may allowlist the same chat
+      // (UNIQUE (workspace_id, telegram_chat_id)); an unscoped lookup returned >1 row and
+      // silently dropped the message for every workspace.
+      const source = await client.query<Pick<DbSource, 'id' | 'enabled'>>(`SELECT id, enabled FROM ${this.tables.sources} WHERE workspace_id = $1 AND telegram_chat_id = $2 FOR UPDATE`, [workspaceId, event.sourceTelegramChatId]);
       if (source.rowCount !== 1 || !source.rows[0].enabled) { await client.query('ROLLBACK'); return undefined; }
       const existing = await client.query<DbMessage>(`SELECT id, source_id, telegram_message_id, reply_to_telegram_message_id, content, message_at, edited_at, media_metadata, raw_event_metadata, received_at FROM ${this.tables.messages} WHERE source_id = $1 AND telegram_message_id = $2 FOR UPDATE`, [source.rows[0].id, event.telegramMessageId]);
       const content = event.text ?? event.caption;
@@ -448,6 +451,16 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
     if (res.rowCount !== 1) return undefined;
     const r = res.rows[0];
     return { id: r.id, email: r.email, fullName: r.full_name, isActive: r.is_active, passwordHash: r.password_hash, createdAt: iso(r.created_at) };
+  }
+
+  async getWorkspaceRole(workspaceId: string, userId: string): Promise<WorkspaceRole | undefined> {
+    const res = await this.pool.query<{ role: WorkspaceRole }>(
+      `SELECT m.role FROM ${this.tables.members} m
+       JOIN ${this.tables.users} u ON u.id = m.user_id
+       WHERE m.workspace_id = $1 AND m.user_id = $2 AND u.is_active = true`,
+      [workspaceId, userId]
+    );
+    return res.rows[0]?.role;
   }
 
   async getUserById(id: string): Promise<UserSummary | undefined> {

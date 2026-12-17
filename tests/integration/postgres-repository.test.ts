@@ -478,6 +478,33 @@ if (!testDatabaseUrl) {
     // Workspace isolation: another workspace's directory is untouched.
     assert.equal((await repository.listDiscoveredChannels!(otherWs.id)).length, otherChannelsBefore);
   });
+
+  test('D1: ingest is workspace-scoped when two workspaces allowlist the same chat', async () => {
+    const wsA = randomUUID();
+    const wsB = randomUUID();
+    await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3), ($4, $5, $6)`,
+      [wsA, 'd1-ws-a', 'D1 Workspace A', wsB, 'd1-ws-b', 'D1 Workspace B']);
+    const chatId = '930000000001';
+    await repository.upsertSource({ telegramChatId: chatId, displayTitle: 'Shared synthetic chat', enabled: true }, wsA);
+    await repository.upsertSource({ telegramChatId: chatId, displayTitle: 'Shared synthetic chat', enabled: true }, wsB);
+    const event = { kind: 'new' as const, sourceTelegramChatId: chatId, telegramMessageId: '1', text: 'BUY XAUUSD @ 2400', messageAt: '2026-12-17T10:00:00.000Z' };
+
+    // Before the fix both calls returned undefined (two source rows matched the chat id).
+    const intoA = await repository.ingest(event, wsA);
+    assert.equal(intoA?.operation, 'inserted');
+    assert.equal((await repository.listMessages(10, wsA)).length, 1);
+    assert.equal((await repository.listMessages(10, wsB)).length, 0, 'workspace B unaffected by A');
+
+    const intoB = await repository.ingest(event, wsB);
+    assert.equal(intoB?.operation, 'inserted', 'same Telegram message is stored separately for B');
+    assert.equal((await repository.listMessages(10, wsB)).length, 1);
+    assert.equal((await repository.listSignals(10, wsA)).length, 1);
+    assert.equal((await repository.listSignals(10, wsB)).length, 1);
+
+    // Disabled in B only: B refuses, A still accepts new messages.
+    await repository.upsertSource({ telegramChatId: chatId, displayTitle: 'Shared synthetic chat', enabled: false }, wsB);
+    const second = { ...event, telegramMessageId: '2', text: 'SELL XAUUSD @ 2410' };
+    assert.equal(await repository.ingest(second, wsB), undefined);
+    assert.equal((await repository.ingest(second, wsA))?.operation, 'inserted');
+  });
 }
-
-

@@ -1,0 +1,93 @@
+# ADR-003: Telegram ingestion worker (Milestone 5B)
+
+**Status:** **Proposed.** It is not accepted until the owner approves 5B and signs off the [terms review](../milestone-5b-telegram-terms-review.md).
+**Depends on:** [ADR-002](ADR-002-telegram-client-in-node-api.md) (GramJS in Node), [data-retention policy](../milestone-5b-data-retention-policy.md).
+
+## Context
+
+5B adds continuous, passive reception of new and edited messages from **allowlisted** chats.
+
+ADR-002 says this must not run inside the request-serving API. A long-lived MTProto connection needs reconnect handling, update-gap recovery, checkpoints and flood control. It also keeps the decrypted session in memory for hours, not milliseconds.
+
+The ingestion path already exists and is tested:
+* `ObservatoryRepository.ingest(event, workspaceId)` validates against the allowlist, deduplicates, stores revisions and resolves signals in one transaction;
+* it is workspace-scoped (D1 was fixed on 2026-12-17);
+* its input is the normalized `TelegramMessageEvent` contract.
+
+## Decision
+
+### 1. A separate worker process
+
+* **Entry point:** `services/telegram-listener/src/worker.ts`, started with `npm run dev:listener`. It is **not** imported by the API.
+* **One worker per host.** It serves every workspace whose `telegram_connections.status = 'CONNECTED'`, with one GramJS client per connection.
+* **Single owner per connection.** A PostgreSQL advisory lock keyed on the connection ID ensures only one worker holds a given account, even if two are started by mistake.
+
+### 2. Session access
+
+* The worker decrypts `session_encrypted` with the same `TELEGRAM_SESSION_ENCRYPTION_KEY` (single host, same `.env`).
+* The API and the worker trust each other through the database only. There is no RPC between them.
+* *Rejected for now:* a narrower per-worker key grant. It is unjustified on a single host; revisit for multi-host.
+
+### 3. What the worker listens to
+
+**Accepted events:**
+* GramJS `NewMessage` and `EditedMessage`;
+* delete updates for channels and groups.
+
+**Filtering.** The chat ID is checked against the in-memory allowlist, which the worker loads from `telegram_sources WHERE enabled`. Non-allowlisted updates are **dropped before any storage or logging**; only counters are kept.
+
+**Pipeline.**
+1. A pure normalizer turns the event into a `TelegramMessageEvent`: text or caption, IDs, reply-to, timestamps, and media *kind* only (never the media bytes).
+2. `repository.ingest(event, workspaceId)` stores it.
+
+**Deletions** follow the retention policy (content purge plus a tombstone).
+
+### 4. Forbidden operations (terms review C3 and C6), enforced by a test
+
+The worker must **never** call:
+* `messages.readHistory`, `channels.readHistory` or `markAsRead`;
+* `account.updateStatus`;
+* `messages.setTyping`;
+* any send, forward, join, leave or react method;
+* `getMessages` or `iterMessages` for backfill. The only exception is bounded gap recovery (§5).
+
+**Enforcement.** A unit test scans `worker.ts` and the normalizer source and fails if any forbidden identifier appears.
+
+### 5. Gap recovery and checkpoints
+
+* **First allowlisting** of a chat collects from that moment only. There is **no historical backfill**, per terms review C4.
+* **After downtime,** GramJS/MTProto update-state recovery (`pts`) fetches missed updates. This is bounded: at most **24 hours** or **500 messages per chat**, whichever comes first. Anything older is skipped and recorded as a gap event visible in the dashboard.
+* **Checkpoints.** A new `telegram_ingest_state` table holds, per (workspace, chat), the last message ID and time. It is created by migration 006. A heartbeat goes in the same table.
+
+### 6. Reliability
+
+* Reconnect uses exponential backoff from 1 s up to 5 min, with jitter.
+* `FLOOD_WAIT` is always honoured.
+* If the session is revoked (`AUTH_KEY_UNREGISTERED` and similar), the worker sets the connection to `ERROR` and stops that client. It never retries the login.
+* Allowlist changes are picked up by a poll every 30 s (no pub/sub, consistent with ADR-001's "no Redis").
+* Disconnect or disabling a source stops ingestion for that chat within one poll interval.
+* **Kill switch.** `TELEGRAM_INGESTION_ENABLED=false` (the default) makes the worker exit immediately. **Ingestion is opt-in.**
+
+### 7. Observability
+
+* Structured logs contain counts, workspace ID, chat ID and error codes only. **No message text, phone numbers or session data.**
+* The dashboard shows per-chat last-received time and gap events, taken from `telegram_ingest_state`.
+* `/health` gains a real `telegram` field, derived from the heartbeat. This replaces today's static `not-connected`.
+
+## Consequences
+
+* New process to run, plus one migration (006, `telegram_ingest_state`) that needs approval.
+* The API stays short-lived and request-scoped for Telegram. Only the worker holds long-lived sessions.
+* Real messages start flowing into `telegram_messages`, so the retention policy becomes binding from the first message.
+* **Testing.**
+  * The normalizer and allowlist filter are pure functions with unit tests on synthetic fixtures.
+  * The worker loop is tested with a mock client.
+  * The first live run is a manual owner test, as in 5A.
+
+## Alternatives considered
+
+| Alternative | Why rejected |
+|---|---|
+| Run inside the API | The API would hold sessions long-term, and API restarts would drop updates (ADR-002) |
+| Polling `getHistory` per chat | More API calls (flood and monitoring risk), and closer to "scraping" |
+| A Python/Telethon worker | A second runtime, against ADR-002. The adapter boundary keeps it possible later. |

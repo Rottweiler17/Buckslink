@@ -248,6 +248,14 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
     return member;
   }
 
+  async getWorkspaceRole(workspaceId: string, userId: string): Promise<WorkspaceRole | undefined> {
+    const member = this.members.get(`${workspaceId}:${userId}`);
+    if (!member) return undefined;
+    const user = this.users.get(userId);
+    if (user && !user.isActive) return undefined;
+    return member.role;
+  }
+
   async listWorkspacesForUser(userId: string): Promise<Array<{ workspace: Workspace; role: WorkspaceRole }>> {
     const result: Array<{ workspace: Workspace; role: WorkspaceRole }> = [];
     for (const member of this.members.values()) {

@@ -8,6 +8,7 @@ import { FixtureObservatoryRepository } from '../../telegram-listener/src/fixtur
 import { loadSyntheticFixtureEvents } from '../../telegram-listener/src/fixture-loader.js';
 import { PostgresObservatoryRepository } from '../../telegram-listener/src/postgres-repository.js';
 import { DEFAULT_WORKSPACE_ID, type ObservatoryRepository } from '../../telegram-listener/src/repository.js';
+import { reportTelegramFailure, toClientTelegramError } from './telegram-errors.js';
 import type { AuthSession, WorkspaceRole } from '../../../packages/contracts/src/auth.js';
 import {
   hasMinimumRole,
@@ -72,7 +73,7 @@ const signInInput = z.object({
 const cancelableStatuses = new Set(['PENDING_AUTH', 'REQUIRES_2FA', 'ERROR']);
 
 const selectChannelInput = z.object({
-  telegramChatId: z.string().min(1),
+  telegramChatId: z.string().regex(/^-?\d{1,20}$/, 'telegramChatId must be a numeric Telegram chat id'),
   selected: z.boolean(),
 }).strict();
 
@@ -270,6 +271,10 @@ async function authenticateAndAuthorize(
 
   const payload = verification.payload;
 
+  // Role is re-read from workspace membership on every request (audit S4), so demotion,
+  // removal or deactivation takes effect immediately rather than at token expiry.
+  let role: WorkspaceRole = payload.role;
+
   // Check database session state (revocation, expiry & existence)
   if (repository.getSession) {
     try {
@@ -282,6 +287,14 @@ async function authenticateAndAuthorize(
         json(response, 401, { error: 'unauthorized', code: 'SESSION_EXPIRED' }, configuration, origin);
         return { authorized: false };
       }
+      if (repository.getWorkspaceRole) {
+        const currentRole = await repository.getWorkspaceRole(payload.workspaceId, payload.userId);
+        if (!currentRole) {
+          json(response, 401, { error: 'unauthorized', code: 'MEMBERSHIP_REVOKED' }, configuration, origin);
+          return { authorized: false };
+        }
+        role = currentRole;
+      }
     } catch (err) {
       reportStorageFailure(err);
       json(response, 503, { error: 'storage unavailable' }, configuration, origin);
@@ -290,12 +303,12 @@ async function authenticateAndAuthorize(
   }
 
   // Check role hierarchy
-  if (requiredRole && !hasMinimumRole(payload.role, requiredRole)) {
+  if (requiredRole && !hasMinimumRole(role, requiredRole)) {
     json(response, 403, {
       error: 'forbidden',
       code: 'INSUFFICIENT_PERMISSIONS',
       requiredRole,
-      currentRole: payload.role,
+      currentRole: role,
     }, configuration, origin);
     return { authorized: false };
   }
@@ -304,7 +317,7 @@ async function authenticateAndAuthorize(
     authorized: true,
     workspaceId: payload.workspaceId,
     userId: payload.userId,
-    role: payload.role,
+    role,
   };
 }
 
@@ -334,6 +347,7 @@ export function createObservatoryApi(
   const loginRateLimiter = rateLimiterOverride ?? new InMemoryRateLimiter();
   const telegramAuthRateLimiter = new InMemoryRateLimiter();
   const telegramSyncRateLimiter = new InMemoryRateLimiter();
+  const signInInFlight = new Set<string>();
   const sessionCrypto = sessionCryptoOverride ?? new TelegramSessionCrypto(configuration.TELEGRAM_SESSION_ENCRYPTION_KEY);
   const telegramAdapter = telegramAdapterOverride ?? (
     configuration.PIPSYNC_MODE === 'postgres' && configuration.TELEGRAM_API_ID && configuration.TELEGRAM_API_HASH
@@ -775,11 +789,11 @@ export function createObservatoryApi(
           message: 'Confirmation code sent via Telegram.',
         });
       } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Failed to send confirmation code.';
-        if (message.includes('rate limit exceeded') || message.includes('FLOOD_WAIT')) {
-          return send(429, { error: 'telegram rate limit', message });
-        }
-        return send(400, { error: 'telegram authentication failure', message });
+        if (error instanceof Error && error.message === 'request-body-too-large') return send(413, { error: 'request body too large' });
+        if (error instanceof Error && error.message === 'invalid-json') return send(400, { error: 'invalid json in request body' });
+        reportTelegramFailure('send-code', error);
+        const mapped = toClientTelegramError(error);
+        return send(mapped.status, { error: 'telegram send code failure', code: mapped.code, message: mapped.message });
       }
     }
 
@@ -788,6 +802,18 @@ export function createObservatoryApi(
       const auth = await authenticateAndAuthorize(request, response, configuration, repository, 'ADMIN');
       if (!auth.authorized) return;
       const workspaceId = auth.workspaceId ?? DEFAULT_WORKSPACE_ID;
+
+      // One sign-in at a time per workspace (audit S6): the attempt cap is checked before the
+      // Telegram call, so concurrent requests could otherwise each pass the check.
+      // Single-process guard, consistent with the documented single-instance deployment.
+      if (signInInFlight.has(workspaceId)) {
+        return send(409, {
+          error: 'sign-in in progress',
+          code: 'SIGN_IN_IN_PROGRESS',
+          message: 'Another verification attempt is still being processed. Wait for it to finish.',
+        });
+      }
+      signInInFlight.add(workspaceId);
 
       try {
         const body = await readJsonBody(request);
@@ -864,7 +890,8 @@ export function createObservatoryApi(
           const attemptResult = await repository.incrementConnectionAttempts?.(workspaceId, 5);
           const attemptCount = attemptResult?.attemptCount ?? ((conn.attemptCount ?? 0) + 1);
           const invalidated = attemptResult?.invalidated ?? (attemptCount >= 5);
-          const adapterMessage = adapterErr instanceof Error ? adapterErr.message : 'Sign-in failed.';
+          reportTelegramFailure('sign-in', adapterErr);
+          const mapped = toClientTelegramError(adapterErr);
 
           if (invalidated) {
             return send(400, {
@@ -875,14 +902,10 @@ export function createObservatoryApi(
             });
           }
 
-          if (adapterMessage.includes('rate limit exceeded') || adapterMessage.includes('FLOOD_WAIT')) {
-            return send(429, { error: 'telegram rate limit', message: adapterMessage });
-          }
-
-          return send(400, {
+          return send(mapped.status, {
             error: 'telegram authentication failure',
-            code: 'INVALID_CREDENTIALS',
-            message: adapterMessage,
+            code: mapped.code,
+            message: mapped.message,
             attemptsRemaining: Math.max(0, 5 - attemptCount),
           });
         }
@@ -936,10 +959,15 @@ export function createObservatoryApi(
           });
         }
 
-        return send(400, { error: 'unexpected authentication response' });
+        return send(500, { error: 'unexpected authentication response', code: 'SIGN_IN_FAILED' });
       } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Sign-in failed.';
-        return send(400, { error: 'telegram authentication failure', message });
+        if (error instanceof Error && error.message === 'request-body-too-large') return send(413, { error: 'request body too large' });
+        if (error instanceof Error && error.message === 'invalid-json') return send(400, { error: 'invalid json in request body' });
+        // Storage, decryption or state errors. Never echo their text.
+        reportStorageFailure(error);
+        return send(500, { error: 'sign-in failed', code: 'SIGN_IN_FAILED', message: 'The sign-in could not be completed. Please request a new code.' });
+      } finally {
+        signInInFlight.delete(workspaceId);
       }
     }
 
@@ -1079,11 +1107,9 @@ export function createObservatoryApi(
           ...(discovery.totalDialogs !== undefined ? { totalDialogs: discovery.totalDialogs } : {}),
         });
       } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Failed to synchronize channel directory.';
-        if (message.includes('rate limit exceeded') || message.includes('FLOOD_WAIT')) {
-          return send(429, { error: 'telegram rate limit', message });
-        }
-        return send(500, { error: 'channel sync failure', message });
+        reportTelegramFailure('channel sync', error);
+        const mapped = toClientTelegramError(error);
+        return send(mapped.status, { error: 'channel sync failure', code: mapped.code, message: mapped.message });
       }
     }
 
@@ -1115,8 +1141,13 @@ export function createObservatoryApi(
           sourceCreated: parsed.data.selected,
         });
       } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Failed to update channel selection.';
-        return send(400, { error: 'channel selection failure', message });
+        if (error instanceof Error && error.message === 'request-body-too-large') return send(413, { error: 'request body too large' });
+        if (error instanceof Error && error.message === 'invalid-json') return send(400, { error: 'invalid json in request body' });
+        if (error instanceof Error && error.message.startsWith('Channel with telegramChatId')) {
+          return send(404, { error: 'channel not found', code: 'CHANNEL_NOT_FOUND', message: 'That channel is not in the discovered directory. Sync channels first.' });
+        }
+        reportStorageFailure(error);
+        return send(503, { error: 'storage unavailable' });
       }
     }
 

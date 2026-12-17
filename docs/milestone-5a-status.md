@@ -2,7 +2,16 @@
 
 *Updated 2026-12-17. Milestone 5A: Telegram account connection and channel discovery, read-only.*
 
-**Overall:** **Code complete; tests green; real-account verification pending.**
+**Overall: ✅ CLOSED (2026-12-17).** Code complete, tests green, and real-account verification passed.
+
+**Real-account verification**
+* **Reported by the owner** on 2026-12-17: every step worked without error. The steps were connect, 2FA (where applicable), sync, allowlist, disconnect, and the session gone from Telegram → Devices.
+* **Corroborated by a read-only database check** (counts only):
+  * no `telegram_connections` rows remain, so no session or flow ciphertext is left;
+  * 0 discovered channels;
+  * 3 sources disabled at the time of the disconnect;
+  * 2 older, non-discovered sources untouched and still enabled.
+* That matches the designed disconnect behaviour.
 
 ---
 
@@ -23,8 +32,8 @@
 | # | Item | Owner | Status |
 |---|---|---|---|
 | 1 | `AUTH_SECRET` set; seeded admin password changed | Owner | ✅ Done 2026-12-17 |
-| 2 | **Real-account test**: connect, 2FA (if enabled), sync, allowlist, disconnect, then confirm the session is gone in Telegram → Devices | Owner (Claude reads logs on failure) | ⏳ Pending |
-| 3 | Fix any issue found in #2 | Claude | — |
+| 2 | **Real-account test**: connect, 2FA (if enabled), sync, allowlist, disconnect, then confirm the session is gone in Telegram → Devices | Owner | ✅ Passed 2026-12-17 (owner-reported, DB-corroborated) |
+| 3 | Fix any issue found in #2 | Claude | ✅ None reported |
 
 ## 3. Open decisions (owner)
 
@@ -45,8 +54,8 @@ These are not blockers for closing 5A, but each needs an answer.
 
 ## 4. Gate for the next milestone (if 5B, message ingestion, is chosen)
 
-1. 5A is closed (§2).
+1. ~~5A is closed (§2).~~ ✅ Done 2026-12-17.
 2. The formal Telegram API Terms re-review is recorded (compliance §6.3).
 3. An ADR records the ingestion worker boundary (ADR-002 consequences).
-4. **Fix D1:** PostgreSQL `ingest()` must be workspace-scoped. Today, two workspaces allowlisting the same chat would drop its messages for both.
+4. ~~**Fix D1:** PostgreSQL `ingest()` must be workspace-scoped.~~ ✅ Done 2026-12-17 ([report](hardening-d1-s4-s5-s6-completion-report.md)).
 5. A data-retention policy covers message content.

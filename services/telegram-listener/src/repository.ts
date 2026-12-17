@@ -81,6 +81,8 @@ export interface ObservatoryRepository {
   listWorkspacesForUser?(userId: string): Promise<Array<{ workspace: Workspace; role: WorkspaceRole }>>;
   getUserByEmail?(email: string): Promise<(UserSummary & { passwordHash: string }) | undefined>;
   getUserById?(id: string): Promise<UserSummary | undefined>;
+  /** Current role of an active member, or undefined if not a member or the user is inactive. */
+  getWorkspaceRole?(workspaceId: string, userId: string): Promise<WorkspaceRole | undefined>;
   createSession?(session: AuthSession): Promise<AuthSession>;
   getSession?(sessionId: string): Promise<AuthSession | undefined>;
   revokeSession?(sessionId: string): Promise<boolean>;

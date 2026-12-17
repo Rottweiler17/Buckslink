@@ -60,7 +60,7 @@ Browser ──► Next.js dashboard (:3000)
 
 In PostgreSQL this runs in one transaction with row locks. The only producer today is fixture replay (`loadSyntheticFixtureEvents`, `npm run replay:fixtures`).
 
-**Known gap before ingestion:** PostgreSQL `ingest()` looks up the source by chat ID **without** the workspace. If two workspaces allowlist the same chat, its messages are dropped for both (audit finding D1). This must be fixed before Milestone 5B.
+Ingestion is **workspace-scoped**: the source lookup uses `(workspace_id, telegram_chat_id)`. Audit finding D1 was fixed on 2026-12-17.
 
 ## Persistence
 

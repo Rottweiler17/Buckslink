@@ -40,6 +40,8 @@ async function withApi(run: (h: Harness) => Promise<void>): Promise<void> {
     const sessionId = `sess-${Math.random().toString(36).slice(2)}`;
     const now = Date.now();
     const expiresAt = now + 3_600_000;
+    // Membership is re-checked per request (audit S4).
+    await repository.addWorkspaceMember(WORKSPACE, `synthetic-${role}`, role);
     await repository.createSession({
       id: sessionId, userId: `synthetic-${role}`, workspaceId: WORKSPACE, role,
       expiresAt: new Date(expiresAt).toISOString(), createdAt: new Date(now).toISOString(),

@@ -25,9 +25,9 @@ Status meanings:
 | Identity, workspaces, RBAC, sessions | implemented and tested | Login, logout, me, change-password; revocable sessions; auth enforced by default |
 | Dashboard sign-in | implemented and tested | httpOnly cookie session; browser-verified in fixture mode |
 | Password change UI, user management, password reset delivery | not implemented | Change-password is API-only; reset returns a uniform message but sends nothing |
-| Telegram account connection (phone, code, 2FA) | implemented, not live-verified | GramJS adapter; flow-stage routing, cancel, 5-attempt cap, rate limits; tested with the mock adapter only; owner's real-account test pending |
-| Telegram channel discovery | implemented, not live-verified | Up to 1,000 dialogs with truncation reporting; metadata only |
-| Telegram disconnect | implemented, not live-verified | Remote LogOut plus a transactional local cleanup |
+| Telegram account connection (phone, code, 2FA) | implemented and tested | GramJS adapter; flow-stage routing, cancel, 5-attempt cap, rate limits. Automated tests use the mock adapter; the owner's live real-account test passed on 2026-12-17. |
+| Telegram channel discovery | implemented and tested | Up to 1,000 dialogs with truncation reporting; metadata only. Live-verified 2026-12-17. |
+| Telegram disconnect | implemented and tested | Remote LogOut plus a transactional local cleanup. Live-verified 2026-12-17: the session was removed from Telegram Devices and the database cleanup was confirmed. |
 | Continuous Telegram ingestion (listener) | blocked | Milestone 5B needs owner approval, a formal Telegram-terms re-review, a worker ADR, and the D1 ingest workspace fix |
 | AI/OCR for Telegram messages | blocked | Telegram API Terms prohibit AI/ML use of Telegram data; see `compliance.md` |
 | Dashboard observatory (health, signals, timeline, filters) | implemented and tested | Fed by fixtures until ingestion exists |

@@ -17,8 +17,11 @@ async function createValidSession(
   repo: FixtureObservatoryRepository,
   workspaceId: string,
   role: 'ADMIN' | 'OPERATOR' | 'VIEWER' = 'ADMIN',
-  userId = 'test-user-id'
+  userId = `test-user-${role.toLowerCase()}`
 ): Promise<string> {
+  // The API re-checks workspace membership on every request (audit S4), so a test session
+  // needs a real membership, as a real login would have.
+  await repo.addWorkspaceMember(workspaceId, userId, role);
   const sessionId = `test-sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const now = Date.now();
   const expiresAtMs = now + 3600_000;

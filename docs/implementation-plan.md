@@ -18,7 +18,7 @@
 - [x] Add an isolated-schema PostgreSQL integration suite for allowlisting, duplicates, edits, rollback, listing, concurrency and restart recovery.
 - [x] Execute the PostgreSQL integration suite: 16/16 on 2026-12-17, in a throwaway schema inside `buckslink`.
 - [~] ~~Install a supported Python runtime and pinned Telethon dependency.~~ Superseded by [ADR-002](decisions/ADR-002-telegram-client-in-node-api.md): GramJS runs in Node.
-- [x] Implement authorized-session setup (Milestone 5A: dashboard phone, code and 2FA flow; encrypted session). Codes are entered by the owner and never automated. **The owner's real-account verification is pending.**
+- [x] Implement authorized-session setup (Milestone 5A: dashboard phone, code and 2FA flow; encrypted session). Codes are entered by the owner and never automated. The owner's real-account verification passed on 2026-12-17.
 - [ ] Persist/update recovery checkpoints and bounded reconnect behavior. (Milestone 5B; not approved.)
 
 ## Phase 2 — read-only product surface

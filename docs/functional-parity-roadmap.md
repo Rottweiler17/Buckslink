@@ -34,7 +34,7 @@ Repository milestone numbers differ from `Project.md` §16 (see [ADR-002](decisi
 | M2: signal interpretation, context, revisions | 1 | Complete (fixture-fed) |
 | M3: simulation-only risk engine | 5 | Complete |
 | M4: identity, tenancy, RBAC | 2 | Complete. Hardened 2026-12-17: auth enforced by default, CSRF guards, dashboard sign-in. |
-| M5A: Telegram connection and channel discovery | 4 (connection and source picker only) | **Code complete and tested with the mock adapter; the real-account verification by the owner is pending.** See [milestone-5a-status.md](milestone-5a-status.md). |
+| M5A: Telegram connection and channel discovery | 4 (connection and source picker only) | **✅ Closed 2026-12-17.** The real-account test passed. See [milestone-5a-status.md](milestone-5a-status.md). |
 | M5B: Telegram message ingestion | 4 | **Not started; not approved.** |
 
 ## Next milestone
@@ -42,9 +42,9 @@ Repository milestone numbers differ from `Project.md` §16 (see [ADR-002](decisi
 **Not selected.** The owner chooses the next milestone.
 
 If the owner chooses **Milestone 5B (allowlisted message ingestion)**, its entry gate is:
-1. M5A closed: the real-account test passes, and the open decisions in `milestone-5a-status.md` are made.
+1. ~~M5A closed.~~ ✅ Done 2026-12-17. The open owner decisions in `milestone-5a-status.md` §3 should still be answered.
 2. A formal re-review of the current Telegram API terms for passive reading of allowlisted channels, recorded in `compliance.md`.
 3. An ADR for the ingestion worker boundary (separate process; see ADR-002 consequences).
-4. A fix for audit finding D1: Postgres `ingest()` must be workspace-scoped.
+4. ~~A fix for audit finding D1: Postgres `ingest()` must be workspace-scoped.~~ ✅ Done 2026-12-17.
 
 Out of scope regardless: live MT5 execution, broker credentials, order placement, AI processing of Telegram data, and unauthorized scraping.

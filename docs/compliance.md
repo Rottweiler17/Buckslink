@@ -115,7 +115,7 @@ Before enabling live data ingestion or multi-tenant deployment, operators must s
 
 ### 6.3 Open compliance items
 
-1. **Formal re-review of the current Telegram API Terms.** It must be completed and recorded here **before Milestone 5B** (message ingestion) starts. It should cover:
+1. **Formal re-review of the current Telegram API Terms.** A **draft** was prepared on 2026-12-17: [milestone-5b-telegram-terms-review.md](milestone-5b-telegram-terms-review.md). It awaits owner sign-off. It must be completed and recorded here **before Milestone 5B** (message ingestion) starts. It should cover:
    * passive reading of allowlisted channels;
    * retention of message content;
    * the existing AI/ML prohibition.
