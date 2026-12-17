@@ -280,6 +280,21 @@ export class MockTelegramClientAdapter implements ITelegramClientAdapter {
       throw new Error('PHONE_CODE_EXPIRED: Authentication flow expired or invalid code hash.');
     }
 
+    // Mirrors GramJsTelegramClientAdapter: when a password is supplied, only the SRP password
+    // check runs (the code was accepted in the earlier step), so the code is not re-verified.
+    if (params.password !== undefined) {
+      if (!flow.has2FA) {
+        throw new Error('PASSWORD_NOT_REQUIRED: Two-step verification is not enabled for this account.');
+      }
+      if (params.password !== flow.password) {
+        throw new Error('PASSWORD_HASH_INVALID: The 2FA password provided is incorrect.');
+      }
+      return {
+        sessionString: `mock_authenticated_session_${params.phoneNumber}`,
+        user: { id: '999888777', firstName: 'TestTrader', username: 'buckslink_tester' },
+      };
+    }
+
     if (params.code !== flow.code) {
       throw new Error('PHONE_CODE_INVALID: The confirmation code entered is incorrect.');
     }

@@ -470,14 +470,29 @@ export default function ObservatoryDashboard() {
       const res = await apiFetch('/api/telegram/auth/sign-in', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          code: tgCode.trim(),
-          ...(tgPassword ? { password: tgPassword } : {}),
-        }),
+        // Send only what the current server-side stage needs: the code at PENDING_AUTH, the
+        // password at REQUIRES_2FA. The 2FA step therefore still works after a page reload.
+        body: JSON.stringify(
+          telegramConn?.status === 'REQUIRES_2FA'
+            ? { password: tgPassword }
+            : { code: tgCode.trim() }
+        ),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || data.error || 'Sign in failed.');
+      if (!res.ok) {
+        // A finished, expired or invalidated flow: resync with the server's state.
+        if (['FLOW_INVALIDATED', 'FLOW_EXPIRED', 'NO_PENDING_AUTH'].includes(data.code)) {
+          setTgCode('');
+          setTgPassword('');
+          void fetchData(true);
+        }
+        const remaining = typeof data.attemptsRemaining === 'number' && data.attemptsRemaining > 0
+          ? ` (${data.attemptsRemaining} attempt${data.attemptsRemaining === 1 ? '' : 's'} remaining)`
+          : '';
+        throw new Error((data.message || data.error || 'Sign in failed.') + remaining);
+      }
       if (data.status === 'REQUIRES_2FA') {
+        setTgCode('');
         setTgFeedback({ message: 'Two-step verification active on this Telegram account. Please enter your 2FA password.', isError: false });
         setTelegramConn((prev) => prev ? { ...prev, status: 'REQUIRES_2FA' } : null);
       } else if (data.status === 'CONNECTED') {
@@ -489,6 +504,29 @@ export default function ObservatoryDashboard() {
       }
     } catch (err: unknown) {
       setTgFeedback({ message: err instanceof Error ? err.message : 'Sign in failed', isError: true });
+    } finally {
+      setTgAuthLoading(false);
+    }
+  };
+
+  // Cancels the pending login on the server (wipes the encrypted flow state), so a refresh
+  // cannot bring the code or 2FA step back.
+  const handleTgCancel = async () => {
+    setTgFeedback(null);
+    setTgAuthLoading(true);
+    try {
+      const res = await apiFetch('/api/telegram/auth/cancel', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        void fetchData(true);
+        throw new Error(data.message || data.error || 'Failed to cancel the Telegram login.');
+      }
+      setTgCode('');
+      setTgPassword('');
+      setTelegramConn({ workspaceId: '', status: 'DISCONNECTED', updatedAt: new Date().toISOString() });
+      setTgFeedback({ message: 'Telegram login cancelled.', isError: false });
+    } catch (err: unknown) {
+      setTgFeedback({ message: err instanceof Error ? err.message : 'Cancel failed', isError: true });
     } finally {
       setTgAuthLoading(false);
     }
@@ -1586,7 +1624,8 @@ export default function ObservatoryDashboard() {
                       type="button"
                       className="btn-refresh"
                       style={{ background: 'transparent' }}
-                      onClick={() => setTelegramConn({ workspaceId: '', status: 'DISCONNECTED', updatedAt: new Date().toISOString() })}
+                      onClick={handleTgCancel}
+                      disabled={tgAuthLoading}
                     >
                       Cancel
                     </button>
@@ -1619,7 +1658,8 @@ export default function ObservatoryDashboard() {
                       type="button"
                       className="btn-refresh"
                       style={{ background: 'transparent' }}
-                      onClick={() => setTelegramConn({ workspaceId: '', status: 'DISCONNECTED', updatedAt: new Date().toISOString() })}
+                      onClick={handleTgCancel}
+                      disabled={tgAuthLoading}
                     >
                       Cancel
                     </button>

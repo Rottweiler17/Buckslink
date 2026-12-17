@@ -62,10 +62,14 @@ const sendCodeInput = z.object({
   phoneNumber: z.string().regex(/^\+?[1-9]\d{6,14}$/, 'Invalid phone number format. Expected E.164 (e.g. +1234567890)'),
 }).strict();
 
+// Which field is required depends on the flow stage (see the sign-in route):
+// PENDING_AUTH needs `code`; REQUIRES_2FA needs `password` (the code was already accepted).
 const signInInput = z.object({
-  code: z.string().trim().min(1),
-  password: z.string().optional(),
+  code: z.string().trim().min(1).optional(),
+  password: z.string().min(1).optional(),
 }).strict();
+
+const cancelableStatuses = new Set(['PENDING_AUTH', 'REQUIRES_2FA', 'ERROR']);
 
 const selectChannelInput = z.object({
   telegramChatId: z.string().min(1),
@@ -772,7 +776,13 @@ export function createObservatoryApi(
         }
 
         const conn = await repository.getConnection?.(workspaceId);
-        if (!conn || !conn.flowStateEncrypted || !conn.flowExpiresAt || (conn.attemptCount ?? 0) >= 5) {
+        if (
+          !conn ||
+          (conn.status !== 'PENDING_AUTH' && conn.status !== 'REQUIRES_2FA') ||
+          !conn.flowStateEncrypted ||
+          !conn.flowExpiresAt ||
+          (conn.attemptCount ?? 0) >= 5
+        ) {
           return send(400, {
             error: 'invalid authentication state',
             code: 'NO_PENDING_AUTH',
@@ -794,6 +804,24 @@ export function createObservatoryApi(
           });
         }
 
+        // Route by stage, not by which fields the client happened to send. A missing field is a
+        // client error, not a guess, so it does not consume a verification attempt.
+        const awaitingPassword = conn.status === 'REQUIRES_2FA';
+        if (!awaitingPassword && !parsed.data.code) {
+          return send(400, {
+            error: 'confirmation code required',
+            code: 'CODE_REQUIRED',
+            message: 'Enter the confirmation code sent to your Telegram app.',
+          });
+        }
+        if (awaitingPassword && !parsed.data.password) {
+          return send(400, {
+            error: 'two-step verification password required',
+            code: 'PASSWORD_REQUIRED',
+            message: 'Enter your Telegram two-step verification password.',
+          });
+        }
+
         const decryptedFlow = sessionCrypto.decrypt(conn.flowStateEncrypted, workspaceId);
         const flowState = JSON.parse(decryptedFlow) as {
           phoneNumber: string;
@@ -807,8 +835,9 @@ export function createObservatoryApi(
             phoneNumber: flowState.phoneNumber,
             phoneCodeHash: flowState.phoneCodeHash,
             sessionString: flowState.sessionString,
-            code: parsed.data.code,
-            password: parsed.data.password,
+            // The code is only sent at the code stage; the password only at the 2FA stage.
+            code: awaitingPassword ? '' : (parsed.data.code ?? ''),
+            password: awaitingPassword ? parsed.data.password : undefined,
           });
         } catch (adapterErr: unknown) {
           const attemptResult = await repository.incrementConnectionAttempts?.(workspaceId, 5);
@@ -890,6 +919,34 @@ export function createObservatoryApi(
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Sign-in failed.';
         return send(400, { error: 'telegram authentication failure', message });
+      }
+    }
+
+    // Telegram Route: Cancel a pending login flow (Admin role required).
+    // Wipes the encrypted flow state server-side. Never touches a CONNECTED account; use disconnect.
+    // The send-code rate limiter is intentionally not reset.
+    if (url.pathname === '/api/telegram/auth/cancel' && request.method === 'POST') {
+      const auth = await authenticateAndAuthorize(request, response, configuration, repository, 'ADMIN');
+      if (!auth.authorized) return;
+      const workspaceId = auth.workspaceId ?? DEFAULT_WORKSPACE_ID;
+
+      try {
+        const conn = await repository.getConnection?.(workspaceId);
+        if (!conn) {
+          return send(200, { status: 'DISCONNECTED', message: 'No pending Telegram login to cancel.' });
+        }
+        if (!cancelableStatuses.has(conn.status) || conn.sessionEncrypted) {
+          return send(409, {
+            error: 'not cancelable',
+            code: 'NOT_PENDING',
+            message: 'There is no pending login to cancel. Use disconnect for a connected account.',
+          });
+        }
+        await repository.deleteConnection?.(workspaceId);
+        return send(200, { status: 'DISCONNECTED', message: 'Telegram login cancelled.' });
+      } catch (error) {
+        reportStorageFailure(error);
+        return send(503, { error: 'storage unavailable' });
       }
     }
 
