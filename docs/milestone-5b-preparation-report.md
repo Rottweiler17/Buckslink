@@ -32,3 +32,30 @@ The terms pages carry **no "last updated" date**. Re-check them before release.
 * **A3:** read the Telegram Security Guidelines.
 * **A4:** owner sign-off on all three documents.
 * Approve migration 006 (`telegram_ingest_state`) when 5B implementation starts.
+
+## Update 2026-12-17: A1 and A3 done
+
+**A1 (transparency notice, ToS 2.2)**
+* The sign-in screen now states that BucksLink uses the Telegram API and is not made or endorsed by Telegram.
+* The Telegram tab has a "How BucksLink uses Telegram" panel covering what is stored, what is not done, security, and disconnect.
+* Files: `apps/dashboard/app/page.tsx`, `login-screen.tsx`, `styles.css`.
+* Checks: build (21 routes), lint and dashboard typecheck pass. The notice was confirmed in the browser in fixture mode.
+
+**A3 (Security Guidelines)**
+* The guidelines are wire-protocol checks performed by GramJS. GramJS 2.26.22 is the latest release.
+* App-side obligations S-1 to S-3 are recorded in the terms review §6, including clock sync for the 5B worker.
+
+**Found during A3 (not fixed; owner approval needed):** `npm audit` flags issues in production dependencies. See terms review §7.
+* **Recommended now:** upgrade `next` from 15.5.28 to 15.5.31. This patch fixes an advisory that affects apps forwarding fetched responses, which the dashboard proxies do.
+* `zod` v4 is a breaking upgrade. The current risk is mitigated by the 16 KB body cap.
+
+**Remaining before 5B code:** A4, owner sign-off on the terms review (C1–C8, Q1–Q3), ADR-003 and the retention policy (R1–R6).
+
+## Update 2026-12-17: `next` 15.5.28 → 15.5.31 (owner-approved)
+
+* All three Next.js advisories are fixed, including response injection, which affected the dashboard proxies.
+* `package-lock.json` was stale: it was missing `telegram` and 43 sub-dependencies already in `package.json`. It is now consistent, with no new direct dependencies.
+* Remaining: `postcss` through `next` (needs Next 16 or an override), `zod` v4 (breaking) and `semver` (non-breaking fix).
+* Tests 89/89, build, lint and typecheck pass. The browser smoke test passed.
+
+Details: [terms review §7a](milestone-5b-telegram-terms-review.md).

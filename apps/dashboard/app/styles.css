@@ -1477,3 +1477,26 @@ body {
   border: 1px solid var(--border-accent);
   color: var(--color-brand);
 }
+
+/* ---------- Telegram API transparency notice (ToS 2.2) ---------- */
+.tg-api-notice {
+  background: var(--color-info-bg);
+  border: 1px solid var(--border-accent);
+  border-radius: var(--radius-md);
+  padding: 14px 18px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.tg-api-notice strong {
+  color: var(--text-primary);
+}
+
+.tg-api-notice ul {
+  margin: 8px 0 0 18px;
+}
+
+.tg-api-notice li {
+  margin-top: 4px;
+}

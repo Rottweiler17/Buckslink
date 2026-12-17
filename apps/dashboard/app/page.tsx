@@ -1555,6 +1555,23 @@ export default function ObservatoryDashboard() {
               </div>
             )}
 
+            {/* Telegram API transparency notice (Telegram API ToS 2.2) */}
+            <aside className="tg-api-notice" aria-label="How BucksLink uses Telegram">
+              <strong>BucksLink uses the Telegram API.</strong> It connects to your own Telegram account through
+              Telegram&apos;s official API. BucksLink is an independent app, not made or endorsed by Telegram.
+              <ul>
+                <li><strong>Stored:</strong> your Telegram name, username, user ID and phone number, plus the
+                  title, type and member count of your channels and groups.</li>
+                <li><strong>Not done:</strong> BucksLink does not read or store your messages, send anything,
+                  join or leave chats, or change your read or online status.</li>
+                <li><strong>Security:</strong> the login session is stored encrypted, and login codes and 2FA
+                  passwords are never saved.</li>
+                <li><strong>Your control:</strong> <em>Disconnect Account</em> logs this session out, deletes the
+                  stored account details and channel list, and turns off the channels you allowlisted. You can
+                  also end the session in Telegram under Settings → Devices.</li>
+              </ul>
+            </aside>
+
             {/* Telegram Account Connection Card */}
             <div className="tg-conn-card">
               <div className="tg-header-flex">

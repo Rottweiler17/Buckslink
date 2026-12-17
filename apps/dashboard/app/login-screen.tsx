@@ -120,6 +120,10 @@ export function LoginScreen({ onSignedIn, notice }: LoginScreenProps) {
         </form>
 
         <p className="login-footnote">READ-ONLY · NO TRADING. Sessions expire after 24 hours.</p>
+        <p className="login-footnote">
+          BucksLink uses the Telegram API to connect your own Telegram account. It is an independent app,
+          not made or endorsed by Telegram.
+        </p>
       </main>
     </div>
   );
