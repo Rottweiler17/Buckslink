@@ -8,6 +8,9 @@ import { SignalContextResolver } from '../../signal-engine/src/context-resolver.
 import {
   DEFAULT_WORKSPACE_ID,
   type IngestedMessage,
+  type IngestGapReason,
+  type IngestStatus,
+  type IngestTarget,
   type ObservatoryRepository,
   type StoredMessage,
   type StoredRevision,
@@ -33,6 +36,10 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
 
   // Telegram Connection & Discovery stores
   private readonly connections = new Map<string, StoredTelegramConnection>();
+  // 5B ingestion state (mirrors migration 006); exposed read-only for tests.
+  readonly ingestCheckpoints = new Map<string, { lastMessageId: string; lastMessageAt: string; lastReceivedAt: string }>();
+  readonly ingestGaps: Array<{ sourceId: string; gapFrom: string; gapTo: string; reason: IngestGapReason; skippedMessages?: number }> = [];
+  private readonly ingestLocks = new Set<string>();
   private readonly discoveredChannels = new Map<string, DiscoveredChannel>();
 
   constructor() {
@@ -391,6 +398,9 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
       this.discoveredChannels.delete(key);
       channelsRemoved += 1;
     }
+    for (const [key, source] of this.sources.entries()) {
+      if (key.startsWith(`${workspaceId}:`)) this.ingestCheckpoints.delete(source.id);
+    }
     this.connections.delete(workspaceId);
     return { channelsRemoved, sourcesDisabled };
   }
@@ -457,6 +467,50 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
     const updated: DiscoveredChannel = { ...channel, isSelected: selected };
     this.discoveredChannels.set(key, updated);
     return updated;
+  }
+
+  async listIngestTargets(): Promise<IngestTarget[]> {
+    return [...this.connections.values()]
+      .filter((c) => c.status === 'CONNECTED' && c.sessionEncrypted)
+      .map((c) => ({
+        workspaceId: c.workspaceId,
+        sessionEncrypted: c.sessionEncrypted as string,
+        ...(c.ingestHeartbeatAt ? { ingestHeartbeatAt: c.ingestHeartbeatAt } : {}),
+      }));
+  }
+
+  async tryAcquireIngestLock(workspaceId: string): Promise<(() => Promise<void>) | undefined> {
+    if (this.ingestLocks.has(workspaceId)) return undefined;
+    this.ingestLocks.add(workspaceId);
+    let released = false;
+    return async () => {
+      if (!released) { released = true; this.ingestLocks.delete(workspaceId); }
+    };
+  }
+
+  async setIngestStatus(workspaceId: string, status: IngestStatus, errorCode?: string): Promise<void> {
+    const existing = this.connections.get(workspaceId);
+    if (!existing) return;
+    this.connections.set(workspaceId, {
+      ...existing,
+      ingestStatus: status,
+      ingestHeartbeatAt: new Date().toISOString(),
+      ingestErrorCode: errorCode,
+    });
+  }
+
+  async recordIngestCheckpoint(sourceId: string, telegramMessageId: string, messageAt: string): Promise<void> {
+    const now = new Date().toISOString();
+    const existing = this.ingestCheckpoints.get(sourceId);
+    if (existing && BigInt(existing.lastMessageId) > BigInt(telegramMessageId)) {
+      this.ingestCheckpoints.set(sourceId, { ...existing, lastReceivedAt: now });
+      return;
+    }
+    this.ingestCheckpoints.set(sourceId, { lastMessageId: telegramMessageId, lastMessageAt: messageAt, lastReceivedAt: now });
+  }
+
+  async recordIngestGap(gap: { sourceId: string; gapFrom: string; gapTo: string; reason: IngestGapReason; skippedMessages?: number }): Promise<void> {
+    this.ingestGaps.push({ ...gap });
   }
 
   async health(): Promise<boolean> { return true; }

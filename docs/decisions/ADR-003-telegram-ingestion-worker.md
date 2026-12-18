@@ -103,3 +103,21 @@ The worker must **never** call:
 | Run inside the API | The API would hold sessions long-term, and API restarts would drop updates (ADR-002) |
 | Polling `getHistory` per chat | More API calls (flood and monitoring risk), and closer to "scraping" |
 | A Python/Telethon worker | A second runtime, against ADR-002. The adapter boundary keeps it possible later. |
+
+
+## Implementation status (2026-12-18, step 3)
+
+**Implemented:**
+* `services/telegram-listener/src/worker.ts` (entry point and kill switch);
+* `ingest-worker.ts` (orchestration);
+* `telegram-update-source.ts` (GramJS listen-only source and pure mappers);
+* the repository methods for targets, the advisory lock, status and heartbeat, checkpoints and gaps.
+
+**Differences from the text above:**
+* A fatal session error sets `telegram_connections.ingest_status = 'ERROR'` and `ingest_error_code`. It does **not** change the connection's own `status`, so the API's login and disconnect flows are unaffected. Reconnecting the account (a new `session_encrypted`) restarts the worker.
+* The reconcile tick is **10 s** rather than 30 s, so a retry waits at most about 10 s past its backoff.
+* **Bounded gap catch-up (§5) is deferred to step 3b.** Until then, downtime since the last heartbeat (over 2 minutes) is recorded as a `WORKER_STOPPED` gap per enabled chat, with `skipped_messages` unknown.
+* **Deletions** are normalized but only counted. Applying them is step 4, together with the retention job.
+* A storage failure while saving a message is counted and logged by error code; that message is not retried.
+
+**Known operational consideration:** the API (short-lived discovery calls) and the worker (long-lived connection) use the same Telegram authorization concurrently from the same host. MTProto permits this. `AUTH_KEY_DUPLICATED` is treated as fatal if Telegram ever rejects it.

@@ -343,6 +343,7 @@ export function createObservatoryApi(
     TELEGRAM_API_HASH: options.TELEGRAM_API_HASH,
     TELEGRAM_SESSION_ENCRYPTION_KEY: options.TELEGRAM_SESSION_ENCRYPTION_KEY ?? DEFAULT_TELEGRAM_SESSION_KEY,
     TRUST_PROXY: options.TRUST_PROXY ?? false,
+    TELEGRAM_INGESTION_ENABLED: options.TELEGRAM_INGESTION_ENABLED ?? false,
   };
   const loginRateLimiter = rateLimiterOverride ?? new InMemoryRateLimiter();
   const telegramAuthRateLimiter = new InMemoryRateLimiter();

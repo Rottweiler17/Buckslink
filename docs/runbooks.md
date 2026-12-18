@@ -109,3 +109,32 @@ The dashboard requires a workspace sign-in. The API enforces authentication by d
   Sign in with a user seeded by migration 003. The seeded development password is public, so change it via `POST /api/auth/change-password` before connecting a real Telegram account. Re-applying migration 003 resets the seeded passwords.
 - Changing `AUTH_SECRET` invalidates all existing sessions.
 - Sign out with the header button. It revokes the session server-side and clears the `buckslink_session` cookie.
+
+## Telegram ingestion worker (Milestone 5B; not yet enabled)
+
+**What it is.** A separate process from the API (ADR-003):
+
+```powershell
+npm run dev:listener
+```
+
+**Off by default.** Unless `.env` has `TELEGRAM_INGESTION_ENABLED=true`, the worker logs `ingest.disabled` and exits without contacting Telegram. **Do not enable it before the 5B step 6 live test.**
+
+**When enabled, it:**
+- requires postgres mode and your own `TELEGRAM_API_ID` / `TELEGRAM_API_HASH`;
+- every 10 seconds, picks up each CONNECTED workspace and takes a PostgreSQL advisory lock, so only one worker listens per account;
+- listens passively and stores messages from **allowlisted, enabled** chats only;
+- writes a per-chat checkpoint and a heartbeat (`telegram_connections.ingest_status` / `ingest_heartbeat_at`);
+- never marks messages read, never changes online or typing status, and never sends anything. A test enforces this.
+
+**Stopping and errors.**
+- Stop it with Ctrl+C. It finishes queued updates, marks `STOPPED` and releases the lock.
+- Disconnecting the account in the dashboard stops listening within one tick.
+- Connection problems back off from 1 s up to 5 min, and `FLOOD_WAIT` is always honoured.
+- A revoked session (`AUTH_KEY_UNREGISTERED` and similar) sets status `ERROR` with no retries. Reconnect the account in the dashboard; the worker restarts with the new session.
+
+**Logs.** JSON lines with the event name, workspace ID, counts and error codes. They never contain message text.
+
+**Not yet:**
+- Missed messages are not recovered after downtime. Downtime is recorded as a `WORKER_STOPPED` gap; bounded catch-up is step 3b.
+- Deletions are counted but not applied yet (step 4).

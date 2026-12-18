@@ -46,8 +46,21 @@ export interface StoredTelegramConnection {
   flowStateEncrypted?: string;
   flowExpiresAt?: string;
   attemptCount?: number;
+  /** 5B ingestion worker status (migration 006); undefined if the worker never ran. */
+  ingestStatus?: IngestStatus;
+  ingestHeartbeatAt?: string;
+  ingestErrorCode?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type IngestStatus = 'STARTING' | 'RUNNING' | 'CATCHING_UP' | 'BACKOFF' | 'STOPPED' | 'ERROR';
+export type IngestGapReason = 'CATCHUP_TIME_LIMIT' | 'CATCHUP_COUNT_LIMIT' | 'UPDATE_STATE_LOST' | 'WORKER_STOPPED';
+
+export interface IngestTarget {
+  workspaceId: string;
+  sessionEncrypted: string;
+  ingestHeartbeatAt?: string;
 }
 
 export interface UpsertConnectionInput {
@@ -104,4 +117,15 @@ export interface ObservatoryRepository {
   saveDiscoveredChannels?(workspaceId: string, channels: Array<Omit<DiscoveredChannel, 'id' | 'workspaceId' | 'isSelected' | 'discoveredAt'>>): Promise<DiscoveredChannel[]>;
   selectChannel?(workspaceId: string, telegramChatId: string, selected: boolean): Promise<DiscoveredChannel>;
   incrementConnectionAttempts?(workspaceId: string, maxAttempts?: number): Promise<{ attemptCount: number; invalidated: boolean }>;
+
+  // Milestone 5B: ingestion worker (ADR-003; migration 006)
+  /** CONNECTED workspaces with a stored session: the accounts the worker should listen on. */
+  listIngestTargets?(): Promise<IngestTarget[]>;
+  /** Single-owner guard per workspace. Returns a release function, or undefined if another worker holds it. */
+  tryAcquireIngestLock?(workspaceId: string): Promise<(() => Promise<void>) | undefined>;
+  /** Writes worker status and heartbeat (now) on the connection row; no-op if the connection is gone. */
+  setIngestStatus?(workspaceId: string, status: IngestStatus, errorCode?: string): Promise<void>;
+  /** Advances the per-source checkpoint (never moves backwards). */
+  recordIngestCheckpoint?(sourceId: string, telegramMessageId: string, messageAt: string): Promise<void>;
+  recordIngestGap?(gap: { sourceId: string; gapFrom: string; gapTo: string; reason: IngestGapReason; skippedMessages?: number }): Promise<void>;
 }

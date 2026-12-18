@@ -42,6 +42,8 @@ const configurationSchema = z.object({
   TELEGRAM_API_HASH: z.string().optional(),
   TELEGRAM_SESSION_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/, 'Must be a 64-character hex string').default(DEFAULT_TELEGRAM_SESSION_KEY),
   TRUST_PROXY: envBoolean(false),
+  // Milestone 5B kill switch (ADR-003 §6): the ingestion worker exits immediately unless this is true.
+  TELEGRAM_INGESTION_ENABLED: envBoolean(false),
 }).superRefine((configuration, context) => {
   if (configuration.PIPSYNC_MODE === 'postgres' && !configuration.DATABASE_URL) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['DATABASE_URL'], message: 'DATABASE_URL is required in postgres mode.' });

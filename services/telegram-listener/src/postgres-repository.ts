@@ -18,6 +18,9 @@ import {
   type ObservatoryRepository,
   type StoredMessage,
   type StoredSource,
+  type IngestGapReason,
+  type IngestStatus,
+  type IngestTarget,
   type StoredTelegramConnection,
   type UpsertConnectionInput,
 } from './repository.js';
@@ -101,7 +104,7 @@ const signalFromRow = (row: DbSignalRow, revisions?: SignalRevisionRecord[]): St
 /** PostgreSQL persistence adapter. It never contacts Telegram or a broker. */
 export class PostgresObservatoryRepository implements ObservatoryRepository {
   private readonly pool: Pool;
-  private readonly tables: Record<'sources' | 'messages' | 'revisions' | 'signals' | 'signalRevisions' | 'workspaces' | 'users' | 'members' | 'sessions' | 'connections' | 'discoveredChannels', string>;
+  private readonly tables: Record<'sources' | 'messages' | 'revisions' | 'signals' | 'signalRevisions' | 'workspaces' | 'users' | 'members' | 'sessions' | 'connections' | 'discoveredChannels' | 'ingestState' | 'ingestGaps', string>;
   private readonly resolver = new SignalContextResolver();
 
   constructor(databaseUrl: string, schema = 'public') {
@@ -119,6 +122,8 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
       sessions: `${prefix}."user_sessions"`,
       connections: `${prefix}."telegram_connections"`,
       discoveredChannels: `${prefix}."telegram_discovered_channels"`,
+      ingestState: `${prefix}."telegram_ingest_state"`,
+      ingestGaps: `${prefix}."telegram_ingest_gaps"`,
     };
     this.pool = new Pool({ connectionString: databaseUrl });
   }
@@ -544,10 +549,14 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
       flow_state_encrypted: string | null;
       flow_expires_at: Date | null;
       attempt_count: number | null;
+      ingest_status: IngestStatus | null;
+      ingest_heartbeat_at: Date | null;
+      ingest_error_code: string | null;
       created_at: Date;
       updated_at: Date;
     }>(
-      `SELECT id, workspace_id, telegram_user_id, phone_number, first_name, username, session_encrypted, status, error_message, flow_state_encrypted, flow_expires_at, attempt_count, created_at, updated_at
+      `SELECT id, workspace_id, telegram_user_id, phone_number, first_name, username, session_encrypted, status, error_message, flow_state_encrypted, flow_expires_at, attempt_count,
+              ingest_status, ingest_heartbeat_at, ingest_error_code, created_at, updated_at
        FROM ${this.tables.connections}
        WHERE workspace_id = $1`,
       [workspaceId]
@@ -567,6 +576,9 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
       flowStateEncrypted: r.flow_state_encrypted ?? undefined,
       flowExpiresAt: r.flow_expires_at ? iso(r.flow_expires_at) : undefined,
       attemptCount: r.attempt_count ?? 0,
+      ...(r.ingest_status ? { ingestStatus: r.ingest_status } : {}),
+      ...(r.ingest_heartbeat_at ? { ingestHeartbeatAt: iso(r.ingest_heartbeat_at) } : {}),
+      ...(r.ingest_error_code ? { ingestErrorCode: r.ingest_error_code } : {}),
       createdAt: iso(r.created_at),
       updatedAt: iso(r.updated_at),
     };
@@ -689,6 +701,11 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
         [workspaceId]
       );
       const removed = await client.query(`DELETE FROM ${this.tables.discoveredChannels} WHERE workspace_id = $1`, [workspaceId]);
+      // Ingestion checkpoints live until disconnect (retention policy §2). Gap events keep their 90-day schedule.
+      await client.query(
+        `DELETE FROM ${this.tables.ingestState} WHERE source_id IN (SELECT id FROM ${this.tables.sources} WHERE workspace_id = $1)`,
+        [workspaceId]
+      );
       await client.query(`DELETE FROM ${this.tables.connections} WHERE workspace_id = $1`, [workspaceId]);
       await client.query('COMMIT');
       return { channelsRemoved: removed.rowCount ?? 0, sourcesDisabled: disabled.rowCount ?? 0 };
@@ -836,6 +853,90 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
       isSelected: selected,
       discoveredAt: iso(c.discovered_at),
     };
+  }
+
+  async listIngestTargets(): Promise<IngestTarget[]> {
+    const res = await this.pool.query<{ workspace_id: string; session_encrypted: string; ingest_heartbeat_at: Date | null }>(
+      `SELECT workspace_id, session_encrypted, ingest_heartbeat_at FROM ${this.tables.connections}
+       WHERE status = 'CONNECTED' AND session_encrypted IS NOT NULL`
+    );
+    return res.rows.map((r) => ({
+      workspaceId: r.workspace_id,
+      sessionEncrypted: r.session_encrypted,
+      ...(r.ingest_heartbeat_at ? { ingestHeartbeatAt: iso(r.ingest_heartbeat_at) } : {}),
+    }));
+  }
+
+  async tryAcquireIngestLock(workspaceId: string): Promise<(() => Promise<void>) | undefined> {
+    // Session-level advisory lock held on a dedicated connection for as long as the worker owns
+    // this workspace; released explicitly or automatically if the connection drops.
+    const client = await this.pool.connect();
+    const key = `buckslink-ingest:${workspaceId}`;
+    try {
+      const res = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [key]);
+      if (!res.rows[0]?.locked) {
+        client.release();
+        return undefined;
+      }
+    } catch (error) {
+      client.release();
+      throw error;
+    }
+    let released = false;
+    return async () => {
+      if (released) return;
+      released = true;
+      try {
+        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
+      } finally {
+        client.release();
+      }
+    };
+  }
+
+  async setIngestStatus(workspaceId: string, status: IngestStatus, errorCode?: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE ${this.tables.connections}
+       SET ingest_status = $2, ingest_heartbeat_at = now(), ingest_error_code = $3
+       WHERE workspace_id = $1`,
+      [workspaceId, status, errorCode ?? null]
+    );
+  }
+
+  async recordIngestCheckpoint(sourceId: string, telegramMessageId: string, messageAt: string): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO ${this.tables.ingestState} AS s (source_id, last_message_id, last_message_at, last_received_at, updated_at)
+       VALUES ($1, $2, $3, now(), now())
+       ON CONFLICT (source_id) DO UPDATE SET
+         last_message_at = CASE WHEN EXCLUDED.last_message_id >= COALESCE(s.last_message_id, 0) THEN EXCLUDED.last_message_at ELSE s.last_message_at END,
+         last_message_id = GREATEST(COALESCE(s.last_message_id, 0), EXCLUDED.last_message_id),
+         last_received_at = now(),
+         updated_at = now()`,
+      [sourceId, BigInt(telegramMessageId), new Date(messageAt)]
+    );
+  }
+
+  async recordIngestGap(gap: { sourceId: string; gapFrom: string; gapTo: string; reason: IngestGapReason; skippedMessages?: number }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO ${this.tables.ingestGaps} (source_id, gap_from, gap_to, reason, skipped_messages) VALUES ($1, $2, $3, $4, $5)`,
+      [gap.sourceId, new Date(gap.gapFrom), new Date(gap.gapTo), gap.reason, gap.skippedMessages ?? null]
+    );
+  }
+
+  /** Test/diagnostic helper: checkpoints for a workspace (no message content). */
+  async listIngestCheckpoints(workspaceId: string): Promise<Array<{ sourceId: string; lastMessageId?: string; lastMessageAt?: string; lastReceivedAt?: string }>> {
+    const res = await this.pool.query<{ source_id: string; last_message_id: string | null; last_message_at: Date | null; last_received_at: Date | null }>(
+      `SELECT st.source_id, st.last_message_id::text, st.last_message_at, st.last_received_at
+       FROM ${this.tables.ingestState} st JOIN ${this.tables.sources} s ON s.id = st.source_id
+       WHERE s.workspace_id = $1`,
+      [workspaceId]
+    );
+    return res.rows.map((r) => ({
+      sourceId: r.source_id,
+      ...(r.last_message_id ? { lastMessageId: r.last_message_id } : {}),
+      ...(r.last_message_at ? { lastMessageAt: iso(r.last_message_at) } : {}),
+      ...(r.last_received_at ? { lastReceivedAt: iso(r.last_received_at) } : {}),
+    }));
   }
 
   async health(): Promise<boolean> {

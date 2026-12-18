@@ -556,4 +556,55 @@ if (!testDatabaseUrl) {
       assert.ok(indexes.includes(name), `index ${name} exists`);
     }
   });
+
+  test('5B worker persistence: targets, advisory lock, status, monotonic checkpoint, gaps, disconnect cleanup', async () => {
+    const wsId = randomUUID();
+    await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`, [wsId, 'ingest-ws', 'Ingest Test Workspace']);
+    await repository.upsertConnection!({ workspaceId: wsId, phoneNumber: '+12025550966', sessionEncrypted: 'v1:synthetic', status: 'CONNECTED' });
+
+    const targets = await repository.listIngestTargets();
+    assert.ok(targets.some((t) => t.workspaceId === wsId && t.sessionEncrypted === 'v1:synthetic'));
+
+    // Advisory lock: exclusive across database sessions, released explicitly.
+    const otherRepo = new PostgresObservatoryRepository(testDatabaseUrl, schema);
+    try {
+      const release = await repository.tryAcquireIngestLock(wsId);
+      assert.ok(release);
+      assert.equal(await otherRepo.tryAcquireIngestLock(wsId), undefined, 'second owner refused');
+      await release!();
+      const releaseOther = await otherRepo.tryAcquireIngestLock(wsId);
+      assert.ok(releaseOther, 'available after release');
+      await releaseOther!();
+    } finally {
+      await otherRepo.close();
+    }
+
+    await repository.setIngestStatus(wsId, 'BACKOFF', 'FLOOD_WAIT_30');
+    const conn = await repository.getConnection!(wsId);
+    assert.equal(conn?.ingestStatus, 'BACKOFF');
+    assert.equal(conn?.ingestErrorCode, 'FLOOD_WAIT_30');
+    assert.ok(conn?.ingestHeartbeatAt);
+    await repository.setIngestStatus(wsId, 'RUNNING');
+    assert.equal((await repository.getConnection!(wsId))?.ingestErrorCode, undefined);
+
+    const source = await repository.upsertSource({ telegramChatId: '-1009500000001', displayTitle: 'Ingest synthetic', enabled: true }, wsId);
+    await repository.recordIngestCheckpoint(source.id, '10', '2026-12-18T10:00:00.000Z');
+    await repository.recordIngestCheckpoint(source.id, '7', '2026-12-18T09:00:00.000Z'); // older: must not move back
+    let checkpoints = await repository.listIngestCheckpoints(wsId);
+    assert.equal(checkpoints[0].lastMessageId, '10');
+    assert.equal(checkpoints[0].lastMessageAt, '2026-12-18T10:00:00.000Z');
+    await repository.recordIngestCheckpoint(source.id, '11', '2026-12-18T10:05:00.000Z');
+    checkpoints = await repository.listIngestCheckpoints(wsId);
+    assert.equal(checkpoints[0].lastMessageId, '11');
+
+    await repository.recordIngestGap({ sourceId: source.id, gapFrom: '2026-12-18T08:00:00.000Z', gapTo: '2026-12-18T09:00:00.000Z', reason: 'WORKER_STOPPED' });
+    const gaps = await admin.query(`SELECT reason, skipped_messages FROM "${schema}".telegram_ingest_gaps WHERE source_id = $1`, [source.id]);
+    assert.equal(gaps.rows[0].reason, 'WORKER_STOPPED');
+    assert.equal(gaps.rows[0].skipped_messages, null);
+
+    await repository.disconnectTelegram!(wsId);
+    assert.deepEqual(await repository.listIngestCheckpoints(wsId), [], 'checkpoints removed on disconnect');
+    assert.equal((await admin.query(`SELECT count(*)::int n FROM "${schema}".telegram_ingest_gaps WHERE source_id = $1`, [source.id])).rows[0].n, 1, 'gap log kept (90-day retention)');
+    assert.ok(!(await repository.listIngestTargets()).some((t) => t.workspaceId === wsId));
+  });
 }
