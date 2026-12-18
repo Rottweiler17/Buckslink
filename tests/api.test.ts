@@ -75,7 +75,7 @@ test('API masks storage health failures', async () => {
   await withServer(repository, async (baseUrl) => {
     const response = await fetch(`${baseUrl}/health`);
     assert.equal(response.status, 503);
-    assert.deepEqual(await response.json(), { status: 'degraded', mode: 'fixture', telegram: 'not-connected', storage: 'unavailable' });
+    assert.deepEqual(await response.json(), { status: 'degraded', mode: 'fixture', telegram: 'unknown', storage: 'unavailable' });
   });
 });
 

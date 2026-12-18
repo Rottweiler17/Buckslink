@@ -1512,3 +1512,67 @@ body {
   font-style: italic;
   color: var(--text-muted);
 }
+
+/* ---------- Message ingestion status (5B step 5) ---------- */
+.ingest-panel {
+  background: var(--bg-card, rgba(255, 255, 255, 0.02));
+  border: 1px solid var(--border-accent);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ingest-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ingest-state {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border: 1px solid;
+  border-radius: var(--radius-sm);
+}
+
+.ingest-desc {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.ingest-chat-id {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono, monospace);
+}
+
+.ingest-gaps {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.ingest-gaps strong {
+  color: var(--text-primary);
+}
+
+.ingest-gaps ul {
+  margin: 6px 0 0 18px;
+}
+
+.ingest-gaps li {
+  margin-top: 4px;
+}
+
+.ingest-gap-reason {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-accent);
+  color: var(--color-warning, #fbbf24);
+}

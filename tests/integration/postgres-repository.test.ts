@@ -641,6 +641,38 @@ if (!testDatabaseUrl) {
     assert.equal(target?.updateState, undefined, 'a reconnected account starts with no position (no backfill, C4)');
   });
 
+  test('5B step 5: ingestion overview (per-chat activity, recent gaps) is workspace-scoped; health rows carry no IDs', async () => {
+    const wsId = randomUUID();
+    const otherWs = randomUUID();
+    await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3), ($4, $5, $6)`,
+      [wsId, 'status-ws', 'Status Test Workspace', otherWs, 'status-other', 'Status Other Workspace']);
+    await repository.upsertConnection!({ workspaceId: wsId, phoneNumber: '+12025550968', sessionEncrypted: 'v1:synthetic', status: 'CONNECTED' });
+    await repository.setIngestStatus(wsId, 'RUNNING');
+    const enabled = await repository.upsertSource({ telegramChatId: '-1009800000001', displayTitle: 'B status channel', enabled: true }, wsId);
+    await repository.upsertSource({ telegramChatId: '-1009800000002', displayTitle: 'A disabled channel', enabled: false }, wsId);
+    const other = await repository.upsertSource({ telegramChatId: '-1009800000003', displayTitle: 'Other ws channel', enabled: true }, otherWs);
+    await repository.recordIngestCheckpoint(enabled.id, '9', '2026-12-18T10:00:00.000Z');
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    await repository.recordIngestGap({ sourceId: enabled.id, gapFrom: iso(now - 7_200_000), gapTo: iso(now - 3_600_000), reason: 'CATCHUP_TIME_LIMIT', skippedMessages: 4 });
+    await repository.recordIngestGap({ sourceId: enabled.id, gapFrom: iso(now - 1_800_000), gapTo: iso(now - 600_000), reason: 'UPDATE_STATE_LOST' });
+    await repository.recordIngestGap({ sourceId: enabled.id, gapFrom: iso(now - 20 * 86_400_000), gapTo: iso(now - 19 * 86_400_000), reason: 'WORKER_STOPPED' });
+    await repository.recordIngestGap({ sourceId: other.id, gapFrom: iso(now - 600_000), gapTo: iso(now), reason: 'WORKER_STOPPED' });
+
+    const overview = await repository.getIngestionOverview(wsId, { gapsSince: new Date(now - 7 * 86_400_000), gapLimit: 20 });
+    assert.deepEqual(overview.chats.map((c) => [c.displayTitle, c.enabled]), [['B status channel', true], ['A disabled channel', false]], 'enabled first, then by title');
+    assert.equal(overview.chats[0].lastMessageAt, '2026-12-18T10:00:00.000Z');
+    assert.equal(overview.chats[1].lastReceivedAt, undefined);
+    assert.deepEqual(overview.recentGaps.map((g) => [g.reason, g.skippedMessages]), [['UPDATE_STATE_LOST', undefined], ['CATCHUP_TIME_LIMIT', 4]], 'newest first, window applied, other workspace excluded');
+    const limited = await repository.getIngestionOverview(wsId, { gapsSince: new Date(now - 7 * 86_400_000), gapLimit: 1 });
+    assert.equal(limited.recentGaps.length, 1);
+
+    const health = await repository.listIngestionHealth();
+    const mine = health.filter((h) => h.connectionStatus === 'CONNECTED' && h.ingestStatus === 'RUNNING');
+    assert.ok(mine.length >= 1 && mine.every((h) => typeof h.ingestHeartbeatAt === 'string'));
+    assert.ok(health.every((h) => Object.keys(h).every((k) => ['connectionStatus', 'ingestStatus', 'ingestHeartbeatAt'].includes(k))), 'no IDs or phone numbers');
+  });
+
   test('5B step 4: deletion purges immediately (SOURCE_DELETED) and 90-day retention deletes or tombstones', async () => {
     const wsId = randomUUID();
     await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`, [wsId, 'retention-ws', 'Retention Test Workspace']);

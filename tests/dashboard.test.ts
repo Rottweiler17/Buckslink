@@ -54,7 +54,7 @@ test('dashboard API contract: handles degraded storage with graceful 503 respons
     const health = await res.json() as { status: string; storage: string; telegram: string };
     assert.equal(health.status, 'degraded');
     assert.equal(health.storage, 'unavailable');
-    assert.equal(health.telegram, 'not-connected');
+    assert.equal(health.telegram, 'unknown', 'ingestion state cannot be read while storage is down');
 
     const msgRes = await fetch(`${baseUrl}/api/messages`);
     assert.equal(msgRes.status, 503);

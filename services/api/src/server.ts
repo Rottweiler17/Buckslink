@@ -9,6 +9,13 @@ import { loadSyntheticFixtureEvents } from '../../telegram-listener/src/fixture-
 import { PostgresObservatoryRepository } from '../../telegram-listener/src/postgres-repository.js';
 import { DEFAULT_WORKSPACE_ID, type ObservatoryRepository } from '../../telegram-listener/src/repository.js';
 import { reportTelegramFailure, toClientTelegramError } from './telegram-errors.js';
+import {
+  INGEST_HEARTBEAT_STALE_MS,
+  deriveIngestionState,
+  worstIngestionState,
+  type IngestionState,
+  type IngestionStatusResponse,
+} from '../../../packages/contracts/src/telegram-ingestion.js';
 import type { AuthSession, WorkspaceRole } from '../../../packages/contracts/src/auth.js';
 import {
   hasMinimumRole,
@@ -203,6 +210,10 @@ function json(
   response.end(JSON.stringify(body));
 }
 
+/** Step 5: the dashboard shows gaps that ended within this window, at most this many. */
+const INGESTION_GAP_WINDOW_MS = 7 * 24 * 60 * 60_000;
+const INGESTION_GAP_LIMIT = 20;
+
 function reportStorageFailure(error: unknown): void {
   // Deliberately do not include database URLs, SQL text, credentials, or message content.
   const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : undefined;
@@ -358,6 +369,12 @@ export function createObservatoryApi(
 
   return createServer(async (request, response) => {
     const origin = request.headers['origin'] as string | undefined;
+    const aggregateIngestionState = async (): Promise<IngestionState> => {
+      if (!repository.listIngestionHealth) return 'not-connected';
+      const nowMs = Date.now();
+      const rows = await repository.listIngestionHealth();
+      return worstIngestionState(rows.map((r) => deriveIngestionState({ connectionStatus: r.connectionStatus, ingestStatus: r.ingestStatus, heartbeatAt: r.ingestHeartbeatAt, nowMs })));
+    };
     const send = (status: number, body: unknown, extraHeaders?: Record<string, string>) =>
       json(response, status, body, configuration, origin, extraHeaders);
 
@@ -696,6 +713,34 @@ export function createObservatoryApi(
           attemptCount: conn.attemptCount ?? 0,
           updatedAt: conn.updatedAt,
         });
+      } catch (error) {
+        reportStorageFailure(error);
+        return send(503, { error: 'storage unavailable' });
+      }
+    }
+
+    // Telegram Route: Ingestion status (Viewer role required). Step 5; no message content.
+    if (url.pathname === '/api/telegram/ingestion' && request.method === 'GET') {
+      const auth = await authenticateAndAuthorize(request, response, configuration, repository, 'VIEWER');
+      if (!auth.authorized) return;
+      const workspaceId = auth.workspaceId ?? DEFAULT_WORKSPACE_ID;
+      try {
+        const nowMs = Date.now();
+        const conn = await repository.getConnection?.(workspaceId);
+        const overview = (await repository.getIngestionOverview?.(workspaceId, { gapsSince: new Date(nowMs - INGESTION_GAP_WINDOW_MS), gapLimit: INGESTION_GAP_LIMIT }))
+          ?? { chats: [], recentGaps: [] };
+        const connected = conn?.status === 'CONNECTED';
+        const body: IngestionStatusResponse = {
+          state: deriveIngestionState({ connectionStatus: conn?.status, ingestStatus: conn?.ingestStatus, heartbeatAt: conn?.ingestHeartbeatAt, nowMs }),
+          ...(connected && conn?.ingestStatus ? { ingestStatus: conn.ingestStatus } : {}),
+          ...(connected && conn?.ingestHeartbeatAt ? { heartbeatAt: conn.ingestHeartbeatAt } : {}),
+          ...(connected && conn?.ingestErrorCode ? { errorCode: conn.ingestErrorCode } : {}),
+          ingestionEnabled: configuration.TELEGRAM_INGESTION_ENABLED,
+          staleAfterSeconds: INGEST_HEARTBEAT_STALE_MS / 1000,
+          chats: overview.chats,
+          recentGaps: overview.recentGaps,
+        };
+        return send(200, body);
       } catch (error) {
         reportStorageFailure(error);
         return send(503, { error: 'storage unavailable' });
@@ -1207,10 +1252,12 @@ export function createObservatoryApi(
     if (url.pathname === '/health') {
       try {
         const storageHealthy = await repository.health();
-        return send(storageHealthy ? 200 : 503, { status: storageHealthy ? 'ok' : 'degraded', mode: configuration.PIPSYNC_MODE, telegram: 'not-connected', storage: storageHealthy ? 'ready' : 'unavailable' });
+        // Step 5: aggregate ingestion state across accounts (public: a single word, no IDs or counts).
+        const telegram = storageHealthy ? await aggregateIngestionState() : 'unknown';
+        return send(storageHealthy ? 200 : 503, { status: storageHealthy ? 'ok' : 'degraded', mode: configuration.PIPSYNC_MODE, telegram, storage: storageHealthy ? 'ready' : 'unavailable' });
       } catch (error) {
         reportStorageFailure(error);
-        return send(503, { status: 'degraded', mode: configuration.PIPSYNC_MODE, telegram: 'not-connected', storage: 'unavailable' });
+        return send(503, { status: 'degraded', mode: configuration.PIPSYNC_MODE, telegram: 'unknown', storage: 'unavailable' });
       }
     }
 

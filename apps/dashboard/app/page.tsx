@@ -113,6 +113,47 @@ interface HealthResponse {
   error?: string;
 }
 
+// Milestone 5B step 5: mirrors packages/contracts/src/telegram-ingestion.ts (IngestionStatusResponse)
+type IngestionState = 'not-connected' | 'not-listening' | 'starting' | 'listening' | 'catching-up' | 'backoff' | 'error' | 'stale';
+
+interface IngestionStatus {
+  state: IngestionState;
+  ingestStatus?: string;
+  heartbeatAt?: string;
+  errorCode?: string;
+  ingestionEnabled: boolean;
+  staleAfterSeconds: number;
+  chats: Array<{ telegramChatId: string; displayTitle: string; enabled: boolean; lastReceivedAt?: string; lastMessageAt?: string }>;
+  recentGaps: Array<{ telegramChatId: string; displayTitle: string; gapFrom: string; gapTo: string; reason: string; skippedMessages?: number }>;
+}
+
+const INGESTION_STATE_DISPLAY: Record<IngestionState, { label: string; color: string; description: string }> = {
+  'not-connected': { label: 'NOT CONNECTED', color: '#fbbf24', description: 'No Telegram account is connected. Connect one in the Telegram tab.' },
+  'not-listening': { label: 'NOT LISTENING', color: '#fbbf24', description: 'Account connected, but the ingestion worker is not running (it is off by default).' },
+  starting: { label: 'STARTING', color: '#38bdf8', description: 'The ingestion worker is connecting to Telegram.' },
+  listening: { label: 'LISTENING', color: '#34d399', description: 'Receiving messages from your allowlisted chats only.' },
+  'catching-up': { label: 'CATCHING UP', color: '#38bdf8', description: 'Recovering missed messages (at most 24 hours / 500 per chat).' },
+  backoff: { label: 'RETRYING', color: '#fbbf24', description: 'Temporary Telegram or network problem. The worker retries automatically.' },
+  error: { label: 'ERROR', color: '#f87171', description: 'The Telegram session can no longer be used. Disconnect and reconnect the account.' },
+  stale: { label: 'NO HEARTBEAT', color: '#f87171', description: 'The worker stopped reporting. Check that it is still running.' },
+};
+
+const GAP_REASON_LABEL: Record<string, string> = {
+  CATCHUP_TIME_LIMIT: 'Older than 24 h',
+  CATCHUP_COUNT_LIMIT: 'Over 500 messages',
+  UPDATE_STATE_LOST: 'Could not recover',
+  WORKER_STOPPED: 'Worker stopped',
+};
+
+function formatAge(iso?: string): string {
+  if (!iso) return 'never';
+  const seconds = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
+  return `${Math.round(seconds / 86400)} d ago`;
+}
+
 interface SourceRecord {
   telegramChatId: string;
   displayTitle: string;
@@ -216,6 +257,7 @@ export default function ObservatoryDashboard() {
 
   // Telegram Connection & Channel Discovery State (Milestone 5A)
   const [telegramConn, setTelegramConn] = useState<TelegramConnectionSummary | null>(null);
+  const [ingestion, setIngestion] = useState<IngestionStatus | null>(null);
   const [discoveredChannels, setDiscoveredChannels] = useState<DiscoveredChannel[]>([]);
   const [channelSearch, setChannelSearch] = useState('');
   const [channelTypeFilter, setChannelTypeFilter] = useState<'ALL' | 'channel' | 'supergroup' | 'group'>('ALL');
@@ -311,14 +353,18 @@ export default function ObservatoryDashboard() {
 
       // Fetch Telegram connection & discovered channels & persistent sources
       try {
-        const [connRes, chanRes, sourcesRes] = await Promise.all([
+        const [connRes, chanRes, sourcesRes, ingestRes] = await Promise.all([
           apiFetch('/api/telegram/connection'),
           apiFetch('/api/telegram/channels'),
           apiFetch('/api/sources'),
+          apiFetch('/api/telegram/ingestion'),
         ]);
         if (connRes.ok) {
           const connData = await connRes.json();
           setTelegramConn(connData);
+        }
+        if (ingestRes.ok) {
+          setIngestion(await ingestRes.json());
         }
         if (chanRes.ok) {
           const chanData = await chanRes.json();
@@ -782,13 +828,15 @@ export default function ObservatoryDashboard() {
           <div className="health-card">
             <div className="health-card-header">
               <span className="health-card-label">Telegram Listener</span>
-              <span className="badge-dot pulse" style={{ backgroundColor: '#f59e0b' }}></span>
+              <span className="badge-dot pulse" style={{ backgroundColor: INGESTION_STATE_DISPLAY[ingestion?.state ?? 'not-connected'].color }}></span>
             </div>
-            <div className="health-card-status" style={{ color: '#fbbf24' }}>
-              NOT CONNECTED
+            <div className="health-card-status" style={{ color: INGESTION_STATE_DISPLAY[ingestion?.state ?? 'not-connected'].color }}>
+              {INGESTION_STATE_DISPLAY[ingestion?.state ?? 'not-connected'].label}
             </div>
             <p className="health-card-desc">
-              Compliance gate active. Personal MTProto session required. Synthetic fixture feed currently serving observations.
+              {INGESTION_STATE_DISPLAY[ingestion?.state ?? 'not-connected'].description}
+              {ingestion?.heartbeatAt && ingestion.state !== 'not-connected' ? ` Last heartbeat ${formatAge(ingestion.heartbeatAt)}.` : ''}
+              {health?.mode === 'fixture' ? ' Fixture mode: synthetic messages only.' : ''}
             </p>
           </div>
 
@@ -1570,8 +1618,12 @@ export default function ObservatoryDashboard() {
               <ul>
                 <li><strong>Stored:</strong> your Telegram name, username, user ID and phone number, plus the
                   title, type and member count of your channels and groups.</li>
-                <li><strong>Not done:</strong> BucksLink does not read or store your messages, send anything,
-                  join or leave chats, or change your read or online status.</li>
+                <li><strong>Messages:</strong> only when message ingestion is switched on, BucksLink stores the
+                  text and captions of new messages in the chats <em>you allowlist</em>, without sender details or
+                  media files. Messages from all other chats are discarded unread. Stored text is kept for 90 days,
+                  and is erased as soon as it is deleted in Telegram.</li>
+                <li><strong>Not done:</strong> BucksLink does not send anything, join or leave chats, read your
+                  chat history, or change your read or online status.</li>
                 <li><strong>Security:</strong> the login session is stored encrypted, and login codes and 2FA
                   passwords are never saved.</li>
                 <li><strong>Your control:</strong> <em>Disconnect Account</em> logs this session out, deletes the
@@ -1579,6 +1631,64 @@ export default function ObservatoryDashboard() {
                   also end the session in Telegram under Settings → Devices.</li>
               </ul>
             </aside>
+
+            {/* Message ingestion status (5B step 5) */}
+            {ingestion && (
+              <section className="ingest-panel" aria-label="Message ingestion status">
+                <div className="ingest-panel-header">
+                  <span className="tg-card-title">Message Ingestion</span>
+                  <span className="ingest-state" style={{ color: INGESTION_STATE_DISPLAY[ingestion.state].color, borderColor: INGESTION_STATE_DISPLAY[ingestion.state].color }}>
+                    ● {INGESTION_STATE_DISPLAY[ingestion.state].label}
+                  </span>
+                </div>
+                <p className="ingest-desc">
+                  {INGESTION_STATE_DISPLAY[ingestion.state].description}
+                  {ingestion.heartbeatAt && ingestion.state !== 'not-connected' ? ` Last heartbeat ${formatAge(ingestion.heartbeatAt)}.` : ''}
+                  {ingestion.errorCode ? ` Error code: ${ingestion.errorCode}.` : ''}
+                  {!ingestion.ingestionEnabled && ingestion.state !== 'not-connected' ? ' Ingestion is switched off in this server\'s settings (TELEGRAM_INGESTION_ENABLED).' : ''}
+                </p>
+                {ingestion.chats.length > 0 && (
+                  <div className="tg-table-wrapper">
+                    <table className="tg-table">
+                      <thead>
+                        <tr>
+                          <th>Chat</th>
+                          <th>Allowlisted</th>
+                          <th>Last received</th>
+                          <th>Newest message</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ingestion.chats.map((chat) => (
+                          <tr key={chat.telegramChatId}>
+                            <td>{chat.displayTitle}<div className="ingest-chat-id">{chat.telegramChatId}</div></td>
+                            <td>{chat.enabled ? 'Yes' : 'No'}</td>
+                            <td>{formatAge(chat.lastReceivedAt)}</td>
+                            <td>{chat.lastMessageAt ? new Date(chat.lastMessageAt).toLocaleString() : '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div className="ingest-gaps">
+                  <strong>Gaps in the last 7 days</strong>
+                  {ingestion.recentGaps.length === 0 ? (
+                    <p className="ingest-desc">None recorded.</p>
+                  ) : (
+                    <ul>
+                      {ingestion.recentGaps.map((gap, i) => (
+                        <li key={`${gap.telegramChatId}-${gap.gapTo}-${i}`}>
+                          <span className="ingest-gap-reason">{GAP_REASON_LABEL[gap.reason] ?? gap.reason}</span>{' '}
+                          {gap.displayTitle}: {new Date(gap.gapFrom).toLocaleString()} → {new Date(gap.gapTo).toLocaleString()}
+                          {gap.skippedMessages !== undefined ? ` (${gap.skippedMessages} skipped)` : ' (count unknown)'}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </section>
+            )}
 
             {/* Telegram Account Connection Card */}
             <div className="tg-conn-card">

@@ -122,6 +122,16 @@ The worker must **never** call:
 
 **Known operational consideration:** the API (short-lived discovery calls) and the worker (long-lived connection) use the same Telegram authorization concurrently from the same host. MTProto permits this. `AUTH_KEY_DUPLICATED` is treated as fatal if Telegram ever rejects it.
 
+## Implementation status (2026-12-18, step 5: observability)
+
+**Implemented (§7):**
+* `packages/contracts/src/telegram-ingestion.ts` defines `deriveIngestionState`. It turns the connection status, `ingest_status` and the heartbeat age into one of: `not-connected`, `not-listening`, `starting`, `listening`, `catching-up`, `backoff`, `error`, `stale`. A heartbeat older than **60 s** (six missed ticks) counts as stale.
+* `/health` returns the most severe state across all accounts as one word, or `unknown` when storage is down. This replaces the static `not-connected`.
+* `GET /api/telegram/ingestion` (VIEWER, workspace-scoped) returns the state, worker status, heartbeat and error code, plus per-chat last received and newest message times (from `telegram_ingest_state`) and the gaps that ended in the last 7 days (at most 20).
+* On the dashboard, the Telegram Listener card shows the live state. A new Message Ingestion panel sits on the Telegram tab.
+
+**Also changed:** the Telegram-API transparency notice (ToS 2.2) said BucksLink "does not read or store your messages", which is no longer true once ingestion is on. It now explains what is stored and for how long. *(Owner to review the wording.)*
+
 ## Implementation status (2026-12-18, step 3b: bounded gap recovery)
 
 **Implemented:** `ingest-catchup.ts` (pure bound and sequence tracking), recovery calls in `telegram-update-source.ts`, worker wiring in `ingest-worker.ts`, and repository methods for the saved position (no schema change; migration 006 columns).

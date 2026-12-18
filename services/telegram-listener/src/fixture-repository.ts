@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { SignalRevisionRecord, StoredSignal } from '../../../packages/contracts/src/signal.js';
 import type { SourceInput, TelegramMessageEvent } from '../../../packages/contracts/src/telegram.js';
 import type { AuthSession, UserSummary, Workspace, WorkspaceMember, WorkspaceRole } from '../../../packages/contracts/src/auth.js';
-import type { DiscoveredChannel } from '../../../packages/contracts/src/telegram-discovery.js';
+import type { DiscoveredChannel, TelegramConnectionStatus } from '../../../packages/contracts/src/telegram-discovery.js';
+import type { IngestionChatStatus, IngestionGap } from '../../../packages/contracts/src/telegram-ingestion.js';
 import { hashPassword } from '../../api/src/auth.js';
 import { SignalContextResolver } from '../../signal-engine/src/context-resolver.js';
 import {
@@ -502,6 +503,47 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
       if (key.startsWith(`${workspaceId}:`) && pts !== undefined) result.push({ sourceId: source.id, channelPts: pts });
     }
     return result;
+  }
+
+  async getIngestionOverview(workspaceId: string, options: { gapsSince: Date; gapLimit: number }): Promise<{ chats: IngestionChatStatus[]; recentGaps: IngestionGap[] }> {
+    const sources = [...this.sources.entries()].filter(([key]) => key.startsWith(`${workspaceId}:`)).map(([, source]) => source);
+    const chats = sources
+      .map((source) => {
+        const checkpoint = this.ingestCheckpoints.get(source.id);
+        return {
+          telegramChatId: source.telegramChatId,
+          displayTitle: source.displayTitle,
+          enabled: source.enabled,
+          ...(checkpoint?.lastReceivedAt ? { lastReceivedAt: checkpoint.lastReceivedAt } : {}),
+          ...(checkpoint?.lastMessageAt ? { lastMessageAt: checkpoint.lastMessageAt } : {}),
+        };
+      })
+      .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.displayTitle.localeCompare(b.displayTitle));
+    const byId = new Map(sources.map((s) => [s.id, s]));
+    const recentGaps = this.ingestGaps
+      .filter((g) => byId.has(g.sourceId) && new Date(g.gapTo).getTime() >= options.gapsSince.getTime())
+      .sort((a, b) => new Date(b.gapTo).getTime() - new Date(a.gapTo).getTime())
+      .slice(0, options.gapLimit)
+      .map((g) => {
+        const source = byId.get(g.sourceId) as StoredSource;
+        return {
+          telegramChatId: source.telegramChatId,
+          displayTitle: source.displayTitle,
+          gapFrom: g.gapFrom,
+          gapTo: g.gapTo,
+          reason: g.reason,
+          ...(g.skippedMessages !== undefined ? { skippedMessages: g.skippedMessages } : {}),
+        };
+      });
+    return { chats, recentGaps };
+  }
+
+  async listIngestionHealth(): Promise<Array<{ connectionStatus: TelegramConnectionStatus; ingestStatus?: IngestStatus; ingestHeartbeatAt?: string }>> {
+    return [...this.connections.values()].map((c) => ({
+      connectionStatus: c.status,
+      ...(c.ingestStatus ? { ingestStatus: c.ingestStatus } : {}),
+      ...(c.ingestHeartbeatAt ? { ingestHeartbeatAt: c.ingestHeartbeatAt } : {}),
+    }));
   }
 
   async saveIngestChannelPts(sourceId: string, channelPts: number | null): Promise<void> {

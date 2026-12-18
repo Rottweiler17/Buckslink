@@ -11,6 +11,7 @@ import type {
 import type { TelegramMessageEvent } from '../../../packages/contracts/src/telegram.js';
 import type { AuthSession, UserSummary, Workspace, WorkspaceRole } from '../../../packages/contracts/src/auth.js';
 import type { DiscoveredChannel, TelegramConnectionStatus } from '../../../packages/contracts/src/telegram-discovery.js';
+import type { IngestionChatStatus, IngestionGap } from '../../../packages/contracts/src/telegram-ingestion.js';
 import { SignalContextResolver } from '../../signal-engine/src/context-resolver.js';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -897,6 +898,52 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
       [workspaceId]
     );
     return res.rows.map((r) => ({ sourceId: r.source_id, channelPts: r.channel_pts }));
+  }
+
+  async getIngestionOverview(workspaceId: string, options: { gapsSince: Date; gapLimit: number }): Promise<{ chats: IngestionChatStatus[]; recentGaps: IngestionGap[] }> {
+    const chats = await this.pool.query<{ telegram_chat_id: string; display_title: string; enabled: boolean; last_received_at: Date | null; last_message_at: Date | null }>(
+      `SELECT s.telegram_chat_id, s.display_title, s.enabled, st.last_received_at, st.last_message_at
+       FROM ${this.tables.sources} s LEFT JOIN ${this.tables.ingestState} st ON st.source_id = s.id
+       WHERE s.workspace_id = $1
+       ORDER BY s.enabled DESC, s.display_title ASC`,
+      [workspaceId]
+    );
+    const gaps = await this.pool.query<{ telegram_chat_id: string; display_title: string; gap_from: Date; gap_to: Date; reason: IngestGapReason; skipped_messages: number | null }>(
+      `SELECT s.telegram_chat_id, s.display_title, g.gap_from, g.gap_to, g.reason, g.skipped_messages
+       FROM ${this.tables.ingestGaps} g JOIN ${this.tables.sources} s ON s.id = g.source_id
+       WHERE s.workspace_id = $1 AND g.gap_to >= $2
+       ORDER BY g.gap_to DESC, g.detected_at DESC
+       LIMIT $3`,
+      [workspaceId, options.gapsSince, options.gapLimit]
+    );
+    return {
+      chats: chats.rows.map((r) => ({
+        telegramChatId: r.telegram_chat_id,
+        displayTitle: r.display_title,
+        enabled: r.enabled,
+        ...(r.last_received_at ? { lastReceivedAt: iso(r.last_received_at) } : {}),
+        ...(r.last_message_at ? { lastMessageAt: iso(r.last_message_at) } : {}),
+      })),
+      recentGaps: gaps.rows.map((r) => ({
+        telegramChatId: r.telegram_chat_id,
+        displayTitle: r.display_title,
+        gapFrom: iso(r.gap_from),
+        gapTo: iso(r.gap_to),
+        reason: r.reason,
+        ...(r.skipped_messages !== null ? { skippedMessages: r.skipped_messages } : {}),
+      })),
+    };
+  }
+
+  async listIngestionHealth(): Promise<Array<{ connectionStatus: TelegramConnectionStatus; ingestStatus?: IngestStatus; ingestHeartbeatAt?: string }>> {
+    const res = await this.pool.query<{ status: TelegramConnectionStatus; ingest_status: IngestStatus | null; ingest_heartbeat_at: Date | null }>(
+      `SELECT status, ingest_status, ingest_heartbeat_at FROM ${this.tables.connections}`
+    );
+    return res.rows.map((r) => ({
+      connectionStatus: r.status,
+      ...(r.ingest_status ? { ingestStatus: r.ingest_status } : {}),
+      ...(r.ingest_heartbeat_at ? { ingestHeartbeatAt: iso(r.ingest_heartbeat_at) } : {}),
+    }));
   }
 
   async saveIngestChannelPts(sourceId: string, channelPts: number | null): Promise<void> {

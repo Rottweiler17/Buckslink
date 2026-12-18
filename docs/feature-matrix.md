@@ -30,7 +30,8 @@ Status meanings:
 | Telegram disconnect | implemented and tested | Remote LogOut plus a transactional local cleanup. Live-verified 2026-12-17: the session was removed from Telegram Devices and the database cleanup was confirmed. |
 | Continuous Telegram ingestion (listener) | blocked | Milestone 5B needs owner approval, a formal Telegram-terms re-review, a worker ADR, and the D1 ingest workspace fix |
 | AI/OCR for Telegram messages | blocked | Telegram API Terms prohibit AI/ML use of Telegram data; see `compliance.md` |
-| Dashboard observatory (health, signals, timeline, filters) | implemented and tested | Fed by fixtures until ingestion exists |
+| Dashboard observatory (health, signals, timeline, filters) | implemented and tested | Fed by fixtures, or by the 5B ingestion worker once it is enabled |
+| Ingestion status (`/health`, Message Ingestion panel, gaps) | implemented and tested (5B step 5) | Heartbeat-based; live behaviour checked in the step 6 owner test |
 | Audit/event log | not implemented | No audit trail of admin or Telegram actions |
 | Other source adapters (webhook, Discord, TradingView) | not implemented | Each needs its own terms review |
 | Broker accounts, order intents, execution | blocked | Not authorized; no endpoint or SDK exists |

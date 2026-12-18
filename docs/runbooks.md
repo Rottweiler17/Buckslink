@@ -135,6 +135,10 @@ npm run dev:listener
 
 **Logs.** JSON lines with the event name, workspace ID, counts and error codes. They never contain message text.
 
+**Checking that it is listening (step 5).**
+- `GET /health` (public) now has a real `telegram` value: `not-connected`, `not-listening` (connected but the worker is off or stopped), `starting`, `listening`, `catching-up`, `backoff`, `error` (session unusable: reconnect), `stale` (no heartbeat for 60 s: the worker crashed or hung), or `unknown` (storage down). With several accounts it shows the most severe one. No IDs, counts or error codes are exposed there.
+- Signed in, the dashboard's **Telegram Listener** card and the **Message Ingestion** panel on the Telegram tab show the same state. The panel also shows the last heartbeat, the error code, each allowlisted chat's last activity, and the gaps of the last 7 days. The data comes from `GET /api/telegram/ingestion` (VIEWER).
+
 **Missed messages after downtime (step 3b).** The worker saves its Telegram update position (`telegram_connections.update_*`, plus `telegram_ingest_state.channel_pts` per channel). On restart or reconnect:
 - **First start of an account:** it saves the current position and fetches nothing (no history backfill).
 - **Down for up to 24 hours:** it asks Telegram for the missed updates and keeps at most **24 hours** and **500 messages per chat** from your allowlisted chats. Anything beyond that is recorded in `telegram_ingest_gaps` (`CATCHUP_TIME_LIMIT` or `CATCHUP_COUNT_LIMIT`, with the count skipped).

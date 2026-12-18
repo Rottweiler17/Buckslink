@@ -2,6 +2,7 @@ import type { SourceInput, TelegramMessageEvent } from '../../../packages/contra
 import type { SignalRevisionRecord, StoredSignal } from '../../../packages/contracts/src/signal.js';
 import type { AuthSession, UserSummary, Workspace, WorkspaceRole } from '../../../packages/contracts/src/auth.js';
 import type { DiscoveredChannel, TelegramConnectionStatus } from '../../../packages/contracts/src/telegram-discovery.js';
+import type { IngestionChatStatus, IngestionGap } from '../../../packages/contracts/src/telegram-ingestion.js';
 
 export const DEFAULT_WORKSPACE_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -165,6 +166,11 @@ export interface ObservatoryRepository {
   listIngestChannelPts?(workspaceId: string): Promise<Array<{ sourceId: string; channelPts: number }>>;
   /** Saves (or clears, with null) one source's channel `pts`. */
   saveIngestChannelPts?(sourceId: string, channelPts: number | null): Promise<void>;
+  // Step 5: status display (no message content)
+  /** Per-source activity and the gaps that ended since `gapsSince` (newest first, at most `gapLimit`). */
+  getIngestionOverview?(workspaceId: string, options: { gapsSince: Date; gapLimit: number }): Promise<{ chats: IngestionChatStatus[]; recentGaps: IngestionGap[] }>;
+  /** Connection and worker status of every Telegram connection, for the public /health aggregate (no IDs). */
+  listIngestionHealth?(): Promise<Array<{ connectionStatus: TelegramConnectionStatus; ingestStatus?: IngestStatus; ingestHeartbeatAt?: string }>>;
 
   // Milestone 5B step 4: deletion handling and retention (retention policy §3–§4)
   /**
