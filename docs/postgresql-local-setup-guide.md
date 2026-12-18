@@ -49,7 +49,7 @@ In `psql`, switch connection to the `buckslink` database:
 GRANT ALL ON SCHEMA public TO buckslink_dev;
 ```
 
-### Step 2.5: Apply All Five Migrations, in Order
+### Step 2.5: Apply All Seven Migrations, in Order
 *(Updated 2026-12-17. This guide previously covered only 001.)* Run these in `psql` while connected to `buckslink`:
 ```sql
 \i D:/Trading/PipSync/database/migrations/001_initial_observatory.sql
@@ -57,17 +57,21 @@ GRANT ALL ON SCHEMA public TO buckslink_dev;
 \i D:/Trading/PipSync/database/migrations/003_workspaces_and_rbac.sql
 \i D:/Trading/PipSync/database/migrations/004_telegram_connections_and_channels.sql
 \i D:/Trading/PipSync/database/migrations/005_telegram_connection_attempt_count.sql
+\i D:/Trading/PipSync/database/migrations/006_telegram_ingest_state.sql
+\i D:/Trading/PipSync/database/migrations/007_retention_and_source_deleted.sql
 ```
 * **001 only runs once**, on an empty database.
 * **003 seeds three development users** with a **public** password. Re-running it resets them. Change the admin password before connecting a real Telegram account (see [runbooks.md](runbooks.md)).
 
 ### Step 2.6: Verify Tables
-In `psql`, run `\dt`. You should see **11 tables**:
+In `psql`, run `\dt`. You should see **13 tables**:
 - `message_revisions`
 - `signal_revisions`
 - `signals`
 - `telegram_connections`
 - `telegram_discovered_channels`
+- `telegram_ingest_gaps`
+- `telegram_ingest_state`
 - `telegram_messages`
 - `telegram_sources`
 - `user_sessions`

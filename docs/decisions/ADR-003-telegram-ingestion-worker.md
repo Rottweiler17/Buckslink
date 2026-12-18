@@ -64,7 +64,12 @@ The worker must **never** call:
 
 * **First allowlisting** of a chat collects from that moment only. There is **no historical backfill**, per terms review C4.
 * **After downtime,** GramJS/MTProto update-state recovery (`pts`) fetches missed updates. This is bounded: at most **24 hours** or **500 messages per chat**, whichever comes first. Anything older is skipped and recorded as a gap event visible in the dashboard.
-* **Checkpoints.** A new `telegram_ingest_state` table holds, per (workspace, chat), the last message ID and time. It is created by migration 006. A heartbeat goes in the same table.
+* **Checkpoints.** Migration 006 was applied on 2026-12-18. It creates three objects:
+  * `telegram_ingest_state`: one row per allowlisted **source** (and so per workspace and chat), holding the last message ID and time and the channel `pts`;
+  * `telegram_ingest_gaps`: the gap log;
+  * `ingest_*` and `update_*` columns on `telegram_connections`: worker heartbeat and status, plus the account-level update state.
+
+  *(This deviates from the original single-table sketch, because gap events and account-wide state do not fit a per-chat row.)*
 
 ### 6. Reliability
 

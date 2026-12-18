@@ -8,7 +8,7 @@ Run the commands in the README with `PIPSYNC_MODE=fixture` (the default). The AP
 
 After provisioning PostgreSQL, set `PIPSYNC_MODE=postgres` and `DATABASE_URL` in `.env`. The API loads `.env` locally.
 
-Apply **all five** migrations **in order** with a PostgreSQL client. There is no migration runner or ledger yet.
+Apply **all seven** migrations **in order** with a PostgreSQL client. There is no migration runner or ledger yet.
 
 ```powershell
 psql $env:DATABASE_URL -f database/migrations/001_initial_observatory.sql
@@ -16,30 +16,38 @@ psql $env:DATABASE_URL -f database/migrations/002_signal_context_and_revisions.s
 psql $env:DATABASE_URL -f database/migrations/003_workspaces_and_rbac.sql
 psql $env:DATABASE_URL -f database/migrations/004_telegram_connections_and_channels.sql
 psql $env:DATABASE_URL -f database/migrations/005_telegram_connection_attempt_count.sql
+psql $env:DATABASE_URL -f database/migrations/006_telegram_ingest_state.sql
+psql $env:DATABASE_URL -f database/migrations/007_retention_and_source_deleted.sql
 ```
+
+**Applied to `buckslink`:** 001–007 (006 and 007 on 2026-12-18).
+
+**Run 007 on its own.** It adds the `SOURCE_DELETED` enum value. That value cannot be removed later, and it can only be used after the migration commits.
 
 Cautions:
 * **001 is not re-runnable.** It uses plain `CREATE TABLE` and `CREATE TYPE`. Apply it only to an empty database.
-* **002–005 are written to be idempotent** (`IF NOT EXISTS` and `ON CONFLICT`).
+* **002–007 are written to be idempotent** (`IF NOT EXISTS` and `ON CONFLICT`).
 * **Re-applying 003 resets the seeded users' passwords** to the public development password.
 * `004` needs PostgreSQL 13 or later (`gen_random_uuid()`).
 
 **Checking the applied state.** Because there is no ledger, inspect the schema itself:
-* 11 tables should exist in `public`;
-* `telegram_connections.attempt_count` exists only once 005 is applied.
+* 13 tables should exist in `public` (11 after 005);
+* `telegram_connections.attempt_count` exists only once 005 is applied;
+* `telegram_ingest_state` exists only once 006 is applied;
+* `signal_status` includes `SOURCE_DELETED` only once 007 is applied.
 
 Start the API only after the migration succeeds. `GET /health` reports `storage: ready` only when its configured PostgreSQL repository can run a health query. Database failures yield a generic API error and must be investigated through protected service logs, never by exposing connection strings to clients.
 
 ## PostgreSQL integration test procedure
 
 `npm run test:integration` uses `PIPSYNC_TEST_DATABASE_URL`, falling back to `DATABASE_URL`.
-* It creates a random `pipsync_it_<uuid>` schema and applies migrations 001–005 in it.
-* It runs 16 tests: allowlisting, dedup, edits, rollback, concurrency, restart recovery, signal lifecycle, auth sessions, Telegram connection constraints, the attempt cap, cross-workspace sources, and disconnect cleanup.
+* It creates a random `pipsync_it_<uuid>` schema and applies migrations 001–007 in it, then runs 006 and 007 a second time to prove they are idempotent.
+* It runs 18 tests: allowlisting, dedup, edits, rollback, concurrency, restart recovery, signal lifecycle, auth sessions, Telegram connection constraints, the attempt cap, cross-workspace sources, disconnect cleanup, workspace-scoped ingest (D1), and the 006/007 objects.
 * It drops the schema in teardown. It never modifies `public`.
 
 Prefer a separate disposable database. Never point it at production.
 
-**Last run:** 16/16 on 2026-12-17 against `buckslink`, with owner approval.
+**Last run:** 18/18 on 2026-12-18 against `buckslink`, with owner approval.
 
 **Leftover check** (should return no rows):
 

@@ -33,6 +33,15 @@ if (!testDatabaseUrl) {
     await admin.query(migration3);
     await admin.query(migration4);
     await admin.query(migration5);
+    // 5B: ingestion state (006) and retention + SOURCE_DELETED (007). 007 runs on its own because
+    // a new enum value is only usable after its transaction commits.
+    const migration6 = await readFile(resolve(process.cwd(), 'database/migrations/006_telegram_ingest_state.sql'), 'utf8');
+    const migration7 = await readFile(resolve(process.cwd(), 'database/migrations/007_retention_and_source_deleted.sql'), 'utf8');
+    await admin.query(migration6);
+    await admin.query(migration7);
+    // Re-running must be a no-op (both migrations are written to be re-runnable).
+    await admin.query(migration6);
+    await admin.query(migration7);
     repository = new PostgresObservatoryRepository(testDatabaseUrl, schema);
   });
   after(async () => {
@@ -506,5 +515,45 @@ if (!testDatabaseUrl) {
     const second = { ...event, telegramMessageId: '2', text: 'SELL XAUUSD @ 2410' };
     assert.equal(await repository.ingest(second, wsB), undefined);
     assert.equal((await repository.ingest(second, wsA))?.operation, 'inserted');
+  });
+
+  test('migrations 006/007: ingest state, gap log, retention markers and SOURCE_DELETED', async () => {
+    const q = (sql: string, params: unknown[] = []) => admin.query(sql, params);
+    const ws = (await repository.getWorkspaceBySlug('default'))!;
+    const source = await repository.upsertSource({ telegramChatId: '940000000001', displayTitle: 'Migration synthetic', enabled: true }, ws.id);
+
+    // Checkpoint row: one per source, validated, no content columns.
+    await q(`INSERT INTO "${schema}".telegram_ingest_state (source_id, last_message_id, last_message_at, channel_pts) VALUES ($1, 10, now(), 5)`, [source.id]);
+    await assert.rejects(q(`INSERT INTO "${schema}".telegram_ingest_state (source_id) VALUES ($1)`, [source.id]), /duplicate key/);
+    await assert.rejects(q(`UPDATE "${schema}".telegram_ingest_state SET last_message_id = 0 WHERE source_id = $1`, [source.id]), /chk_ingest_state_ids/);
+    const stateColumns = (await q(`SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'telegram_ingest_state'`, [schema])).rows.map((r) => r.column_name);
+    assert.ok(!stateColumns.some((c: string) => /content|text|caption/.test(c)), 'no message content columns');
+
+    // Gap log constraints.
+    await q(`INSERT INTO "${schema}".telegram_ingest_gaps (source_id, gap_from, gap_to, reason) VALUES ($1, now() - interval '2 days', now() - interval '1 day', 'CATCHUP_TIME_LIMIT')`, [source.id]);
+    await assert.rejects(q(`INSERT INTO "${schema}".telegram_ingest_gaps (source_id, gap_from, gap_to, reason) VALUES ($1, now(), now() - interval '1 hour', 'CATCHUP_TIME_LIMIT')`, [source.id]), /chk_ingest_gap_range/);
+    await assert.rejects(q(`INSERT INTO "${schema}".telegram_ingest_gaps (source_id, gap_from, gap_to, reason) VALUES ($1, now(), now(), 'SOMETHING_ELSE')`, [source.id]), /chk_ingest_gap_reason/);
+
+    // Connection worker-status columns: nullable, constrained.
+    await repository.upsertConnection!({ workspaceId: ws.id, phoneNumber: '+12025550977', sessionEncrypted: 'v1:synthetic', status: 'CONNECTED' });
+    await q(`UPDATE "${schema}".telegram_connections SET ingest_status = 'RUNNING', ingest_heartbeat_at = now(), update_pts = 1 WHERE workspace_id = $1`, [ws.id]);
+    await assert.rejects(q(`UPDATE "${schema}".telegram_connections SET ingest_status = 'BOGUS' WHERE workspace_id = $1`, [ws.id]), /chk_telegram_ingest_status/);
+    // Existing repository code is unaffected by the new columns.
+    assert.equal((await repository.getConnection!(ws.id))?.status, 'CONNECTED');
+    await repository.disconnectTelegram!(ws.id);
+
+    // 007: SOURCE_DELETED is a valid lifecycle status, and the retention markers exist.
+    const ingested = await repository.ingest({ kind: 'new', sourceTelegramChatId: '940000000001', telegramMessageId: '1', text: 'BUY XAUUSD @ 2400', messageAt: '2026-12-18T10:00:00.000Z' }, ws.id);
+    assert.ok(ingested?.signal);
+    await q(`UPDATE "${schema}".signals SET lifecycle_status = 'SOURCE_DELETED' WHERE id = $1`, [ingested!.signal!.id]);
+    await q(`UPDATE "${schema}".telegram_messages SET deleted_at_source = now(), content_purged_at = now(), content = NULL WHERE id = $1`, [ingested!.message.id]);
+    await q(`UPDATE "${schema}".message_revisions SET content_purged_at = now(), content_snapshot = NULL WHERE message_id = $1`, [ingested!.message.id]);
+    const signal = await repository.getSignal(ingested!.signal!.id, ws.id);
+    assert.equal(signal?.lifecycleStatus, 'SOURCE_DELETED');
+
+    const indexes = (await q(`SELECT indexname FROM pg_indexes WHERE schemaname = $1`, [schema])).rows.map((r) => r.indexname);
+    for (const name of ['idx_telegram_messages_received_at', 'idx_signals_updated_at', 'idx_ingest_gaps_detected', 'idx_ingest_gaps_source_detected']) {
+      assert.ok(indexes.includes(name), `index ${name} exists`);
+    }
   });
 }
