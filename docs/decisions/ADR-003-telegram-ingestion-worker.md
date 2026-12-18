@@ -117,7 +117,7 @@ The worker must **never** call:
 * A fatal session error sets `telegram_connections.ingest_status = 'ERROR'` and `ingest_error_code`. It does **not** change the connection's own `status`, so the API's login and disconnect flows are unaffected. Reconnecting the account (a new `session_encrypted`) restarts the worker.
 * The reconcile tick is **10 s** rather than 30 s, so a retry waits at most about 10 s past its backoff.
 * **Bounded gap catch-up (§5) is deferred to step 3b.** Until then, downtime since the last heartbeat (over 2 minutes) is recorded as a `WORKER_STOPPED` gap per enabled chat, with `skipped_messages` unknown.
-* **Deletions** are normalized but only counted. Applying them is step 4, together with the retention job.
+* **Deletions** are applied immediately (step 4, done 2026-12-18): content purge, tombstone and `SOURCE_DELETED`. The 90-day retention job runs at start-up and every 24 h.
 * A storage failure while saving a message is counted and logged by error code; that message is not retried.
 
 **Known operational consideration:** the API (short-lived discovery calls) and the worker (long-lived connection) use the same Telegram authorization concurrently from the same host. MTProto permits this. `AUTH_KEY_DUPLICATED` is treated as fatal if Telegram ever rejects it.

@@ -100,13 +100,14 @@ test('worker (C2): stores allowlisted messages with a checkpoint, drops everythi
   src.emit(message({ chatId: '-1001111111111', messageId: 7, text: 'BUY EURUSD' }));   // not allowlisted
   src.emit(message({ chatId: LATER_CHANNEL, messageId: 8, text: 'BUY GBPUSD' }));      // allowlisted but disabled
   src.emit(message({ messageId: 9, text: undefined, mediaKind: 'photo' }));             // media only
-  src.emit({ type: 'delete', chatId: CHANNEL, messageIds: [1] });                        // deferred to step 4
+  src.emit({ type: 'delete', chatId: CHANNEL, messageIds: [99] });                       // deletion of an unknown message: no-op
   await h.worker.drain();
 
   const status = h.worker.status(WS)!;
   assert.equal(status.stats.received, 6);
   assert.equal(status.stats.stored, 2);
-  assert.equal(status.stats.deletesDeferred, 1);
+  assert.equal(status.stats.deletesApplied, 1);
+  assert.equal(status.stats.messagesPurgedByDeletion, 0);
   assert.equal(status.stats.drops.NOT_ALLOWLISTED, 2);
   assert.equal(status.stats.drops.NO_TEXT, 1);
 

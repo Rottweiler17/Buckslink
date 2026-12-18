@@ -23,6 +23,10 @@ export interface StoredMessage {
   media?: { kind: string; reference: string };
   metadata: Record<string, string | number | boolean | null>;
   receivedAt: string;
+  /** Set when Telegram reported the message deleted (migration 007). */
+  deletedAtSource?: string;
+  /** Set when text, caption and metadata were erased (deletion or 90-day retention). */
+  contentPurgedAt?: string;
 }
 export interface StoredRevision { messageId: string; revisionNumber: number; content?: string; editedAt?: string; createdAt: string }
 export interface IngestedMessage {
@@ -53,6 +57,22 @@ export interface StoredTelegramConnection {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface DeletionResult {
+  messagesPurged: number;
+  signalsMarkedDeleted: number;
+}
+
+export interface RetentionResult {
+  signalsDeleted: number;
+  signalRevisionsDeleted: number;
+  messagesDeleted: number;
+  messagesTombstoned: number;
+  gapsDeleted: number;
+}
+
+/** Retention policy R1/R2: Telegram-derived messages and signals are kept 90 days. */
+export const RETENTION_DAYS = 90;
 
 export type IngestStatus = 'STARTING' | 'RUNNING' | 'CATCHING_UP' | 'BACKOFF' | 'STOPPED' | 'ERROR';
 export type IngestGapReason = 'CATCHUP_TIME_LIMIT' | 'CATCHUP_COUNT_LIMIT' | 'UPDATE_STATE_LOST' | 'WORKER_STOPPED';
@@ -128,4 +148,14 @@ export interface ObservatoryRepository {
   /** Advances the per-source checkpoint (never moves backwards). */
   recordIngestCheckpoint?(sourceId: string, telegramMessageId: string, messageAt: string): Promise<void>;
   recordIngestGap?(gap: { sourceId: string; gapFrom: string; gapTo: string; reason: IngestGapReason; skippedMessages?: number }): Promise<void>;
+
+  // Milestone 5B step 4: deletion handling and retention (retention policy §3–§4)
+  /**
+   * Applies a Telegram deletion: immediately purges text, captions, metadata and evidence spans of the
+   * matching messages (leaving tombstones) and marks signals rooted on them SOURCE_DELETED.
+   * Without a chat ID (basic-group deletions), matches the workspace's basic-group sources.
+   */
+  applySourceDeletion?(workspaceId: string, deletion: { sourceTelegramChatId?: string; telegramMessageIds: string[] }): Promise<DeletionResult>;
+  /** Runs the 90-day retention purge across all workspaces. With dryRun, counts without changing anything. */
+  runRetention?(options: { now: Date; retentionDays: number; dryRun?: boolean }): Promise<RetentionResult>;
 }

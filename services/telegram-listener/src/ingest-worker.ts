@@ -8,13 +8,16 @@
  * LISTEN-ONLY: this file must never reference read-receipt, status, typing, send or history APIs.
  * tests/ingest-worker.test.ts enforces that.
  *
- * Not in this step: bounded gap catch-up (24 h / 500 per chat) is step 3b; downtime is recorded as a
- * WORKER_STOPPED gap. Deletions are counted but applied in step 4 (retention).
+ * Step 4: deletions are applied immediately (purge + SOURCE_DELETED), and the 90-day retention job
+ * runs once at start-up and then every 24 hours (retention policy §4).
+ *
+ * Not yet: bounded gap catch-up (24 h / 500 per chat) is step 3b; downtime is recorded as a
+ * WORKER_STOPPED gap.
  */
 import type { TelegramSessionCrypto } from './crypto-session.js';
 import { extractTelegramErrorCode } from '../../api/src/telegram-errors.js';
 import { Allowlist, DropCounters, normalizeTelegramUpdate, type RawTelegramUpdate } from './ingest-normalizer.js';
-import type { IngestStatus, IngestTarget, ObservatoryRepository } from './repository.js';
+import { RETENTION_DAYS, type IngestStatus, type IngestTarget, type ObservatoryRepository } from './repository.js';
 import type { ITelegramUpdateSource } from './telegram-update-source.js';
 
 /** Telegram codes meaning the session itself is no longer usable: stop, do not retry. */
@@ -24,6 +27,8 @@ export const BACKOFF_MIN_MS = 1_000;
 export const BACKOFF_MAX_MS = 5 * 60_000;
 /** Downtime longer than this (since the last heartbeat) is recorded as a gap. */
 export const GAP_THRESHOLD_MS = 2 * 60_000;
+/** The retention job runs at start-up and then at most once per this interval. */
+export const RETENTION_INTERVAL_MS = 24 * 60 * 60_000;
 
 export type WorkerLogFields = Record<string, string | number | boolean>;
 
@@ -43,7 +48,9 @@ export interface WorkspaceIngestStats {
   stored: number;
   duplicates: number;
   rejectedAtStore: number;
-  deletesDeferred: number;
+  deletesApplied: number;
+  messagesPurgedByDeletion: number;
+  signalsMarkedDeleted: number;
   failures: number;
   drops: ReturnType<DropCounters['snapshot']>;
 }
@@ -59,7 +66,7 @@ class WorkspaceIngestor {
   private attempt = 0;
   private retryAt = 0;
   private readonly drops = new DropCounters();
-  readonly stats = { received: 0, stored: 0, duplicates: 0, rejectedAtStore: 0, deletesDeferred: 0, failures: 0 };
+  readonly stats = { received: 0, stored: 0, duplicates: 0, rejectedAtStore: 0, deletesApplied: 0, messagesPurgedByDeletion: 0, signalsMarkedDeleted: 0, failures: 0 };
 
   constructor(
     readonly workspaceId: string,
@@ -203,11 +210,15 @@ class WorkspaceIngestor {
     const result = normalizeTelegramUpdate(update, this.allowlist);
     this.drops.record(result);
     if (result.action === 'drop') return;
-    if (result.action === 'delete') {
-      this.stats.deletesDeferred += 1; // applied by the retention/deletion handler in step 4
-      return;
-    }
     try {
+      if (result.action === 'delete') {
+        // Retention policy §3: purge immediately; signals rooted on deleted messages become SOURCE_DELETED.
+        const applied = await this.opts.repository.applySourceDeletion?.(this.workspaceId, result.event);
+        this.stats.deletesApplied += 1;
+        this.stats.messagesPurgedByDeletion += applied?.messagesPurged ?? 0;
+        this.stats.signalsMarkedDeleted += applied?.signalsMarkedDeleted ?? 0;
+        return;
+      }
       const stored = await this.opts.repository.ingest(result.event, this.workspaceId);
       if (!stored) {
         this.stats.rejectedAtStore += 1; // source disabled between allowlist refresh and storage
@@ -254,6 +265,7 @@ class WorkspaceIngestor {
 
 export class IngestionWorker {
   private readonly ingestors = new Map<string, WorkspaceIngestor>();
+  private lastRetentionAt?: number;
   private readonly opts: Required<Omit<IngestionWorkerOptions, 'log'>> & { log: NonNullable<IngestionWorkerOptions['log']> };
 
   constructor(options: IngestionWorkerOptions) {
@@ -272,6 +284,7 @@ export class IngestionWorker {
    * disconnected ones, restarts on a changed session, then ticks each (retry, allowlist, heartbeat).
    */
   async reconcile(): Promise<void> {
+    await this.maybeRunRetention();
     const targets: IngestTarget[] = (await this.opts.repository.listIngestTargets?.()) ?? [];
     const wanted = new Map(targets.map((t) => [t.workspaceId, t]));
 
@@ -296,6 +309,20 @@ export class IngestionWorker {
         continue;
       }
       await existing.tick();
+    }
+  }
+
+  /** Retention policy §4: daily purge of data older than 90 days. Logs counts only. */
+  private async maybeRunRetention(): Promise<void> {
+    if (!this.opts.repository.runRetention) return;
+    const now = this.opts.now();
+    if (this.lastRetentionAt !== undefined && now - this.lastRetentionAt < RETENTION_INTERVAL_MS) return;
+    this.lastRetentionAt = now;
+    try {
+      const result = await this.opts.repository.runRetention({ now: new Date(now), retentionDays: RETENTION_DAYS });
+      this.opts.log('retention.completed', { ...result });
+    } catch (error) {
+      this.opts.log('retention.failed', { code: (error as { code?: string })?.code ?? (error instanceof Error ? error.name : 'unknown') });
     }
   }
 

@@ -607,4 +607,64 @@ if (!testDatabaseUrl) {
     assert.equal((await admin.query(`SELECT count(*)::int n FROM "${schema}".telegram_ingest_gaps WHERE source_id = $1`, [source.id])).rows[0].n, 1, 'gap log kept (90-day retention)');
     assert.ok(!(await repository.listIngestTargets()).some((t) => t.workspaceId === wsId));
   });
+
+  test('5B step 4: deletion purges immediately (SOURCE_DELETED) and 90-day retention deletes or tombstones', async () => {
+    const wsId = randomUUID();
+    await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`, [wsId, 'retention-ws', 'Retention Test Workspace']);
+    const CHANNEL = '-1009600000001';
+    const GROUP = '-9600002';
+    const MARKER = 'PG-RETENTION-MARKER';
+    const channel = await repository.upsertSource({ telegramChatId: CHANNEL, displayTitle: 'Retention channel', enabled: true }, wsId);
+    await repository.upsertSource({ telegramChatId: GROUP, displayTitle: 'Retention group', enabled: true }, wsId);
+    const at = '2026-12-18T10:00:00.000Z';
+    await repository.ingest({ kind: 'new', sourceTelegramChatId: CHANNEL, telegramMessageId: '1', text: `SELL XAUUSD @ 4185\nSL 4193 ${MARKER}`, messageAt: at }, wsId);
+    await repository.ingest({ kind: 'edit', sourceTelegramChatId: CHANNEL, telegramMessageId: '1', text: `SELL XAUUSD @ 4185\nSL 4193\nTP1 4178 ${MARKER}`, messageAt: at, editedAt: '2026-12-18T10:01:00.000Z' }, wsId);
+    await repository.ingest({ kind: 'new', sourceTelegramChatId: GROUP, telegramMessageId: '5', text: `BUY EURUSD 1.0800 SL 1.0750 ${MARKER}`, messageAt: at }, wsId);
+
+    const textLeft = async (sourceId: string) => {
+      const m = await admin.query(`SELECT count(*)::int n FROM "${schema}".telegram_messages WHERE source_id = $1 AND (content LIKE $2 OR raw_event_metadata::text LIKE $2)`, [sourceId, `%${MARKER}%`]);
+      const r = await admin.query(`SELECT count(*)::int n FROM "${schema}".message_revisions mr JOIN "${schema}".telegram_messages tm ON tm.id = mr.message_id WHERE tm.source_id = $1 AND mr.content_snapshot LIKE $2`, [sourceId, `%${MARKER}%`]);
+      const sr = await admin.query(`SELECT count(*)::int n FROM "${schema}".signal_revisions sr JOIN "${schema}".signals sg ON sg.id = sr.signal_id WHERE sg.source_id = $1 AND sr.structured_interpretation::text LIKE $2`, [sourceId, '%SL 4193%']);
+      return m.rows[0].n + r.rows[0].n + sr.rows[0].n;
+    };
+    assert.ok((await textLeft(channel.id)) > 0, 'precondition: text stored');
+
+    // Chat-less (basic-group) deletion of ID 1 must not touch the channel.
+    assert.deepEqual(await repository.applySourceDeletion(wsId, { telegramMessageIds: ['1'] }), { messagesPurged: 0, signalsMarkedDeleted: 0 });
+    const deleted = await repository.applySourceDeletion(wsId, { sourceTelegramChatId: CHANNEL, telegramMessageIds: ['1'] });
+    assert.deepEqual(deleted, { messagesPurged: 1, signalsMarkedDeleted: 1 });
+    assert.equal(await textLeft(channel.id), 0, 'no text left in messages, revisions or evidence spans');
+    const xau = (await repository.listSignals(10, wsId)).find((sig) => sig.instrument === 'XAUUSD')!;
+    assert.equal(xau.lifecycleStatus, 'SOURCE_DELETED');
+    const tomb = (await repository.listMessages(10, wsId)).find((msg) => msg.telegramMessageId === '1')!;
+    assert.equal(tomb.content, undefined);
+    assert.ok(tomb.deletedAtSource && tomb.contentPurgedAt);
+    assert.deepEqual(await repository.applySourceDeletion(wsId, { telegramMessageIds: ['5'] }), { messagesPurged: 1, signalsMarkedDeleted: 1 });
+
+    // Retention: inside the window nothing changes for this workspace's rows.
+    const within = await repository.runRetention({ now: new Date(), retentionDays: 90, dryRun: true });
+    assert.equal(within.messagesDeleted + within.signalsDeleted, 0);
+
+    // Backdate this workspace's data 91 days, add a fresh follow-up that keeps one signal alive.
+    await admin.query(`UPDATE "${schema}".telegram_messages SET received_at = received_at - interval '91 days' WHERE source_id IN (SELECT id FROM "${schema}".telegram_sources WHERE workspace_id = $1)`, [wsId]);
+    await admin.query(`UPDATE "${schema}".signals SET updated_at = updated_at - interval '91 days' WHERE source_id IN (SELECT id FROM "${schema}".telegram_sources WHERE workspace_id = $1)`, [wsId]);
+    await repository.ingest({ kind: 'new', sourceTelegramChatId: CHANNEL, telegramMessageId: '10', text: `BUY XAGUSD 30.10 SL 29.80 ${MARKER}`, messageAt: at }, wsId);
+    await admin.query(`UPDATE "${schema}".telegram_messages SET received_at = received_at - interval '91 days' WHERE source_id = $1 AND telegram_message_id = 10`, [channel.id]);
+    // Keep the XAGUSD signal alive (recent update) so its expired root message must be tombstoned.
+
+    const dry = await repository.runRetention({ now: new Date(), retentionDays: 90, dryRun: true });
+    const countRows = async () => (await admin.query(`SELECT count(*)::int n FROM "${schema}".telegram_messages WHERE source_id IN (SELECT id FROM "${schema}".telegram_sources WHERE workspace_id = $1)`, [wsId])).rows[0].n;
+    const before = await countRows();
+    assert.equal(await countRows(), before, 'dry run changed nothing');
+
+    const real = await repository.runRetention({ now: new Date(), retentionDays: 90 });
+    assert.deepEqual(real, dry, 'dry run predicted the real run');
+    assert.ok(real.signalsDeleted >= 2, 'the two expired signals were deleted');
+    const remaining = await repository.listMessages(10, wsId);
+    assert.deepEqual(remaining.map((msg) => msg.telegramMessageId), ['10'], 'only the message used by the live signal remains');
+    assert.equal(remaining[0].content, undefined);
+    assert.ok(remaining[0].contentPurgedAt);
+    assert.equal(await textLeft(channel.id), 0);
+    assert.equal((await repository.listSignals(10, wsId)).length, 1);
+  });
 }

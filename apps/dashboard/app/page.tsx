@@ -78,7 +78,7 @@ interface StoredSignal {
   entrySpecification: EntrySpecification;
   stopLoss?: string;
   takeProfitLevels: string[];
-  lifecycleStatus: 'OBSERVED' | 'ACTIVE' | 'MODIFIED' | 'CLOSED' | 'CANCELLED' | 'AMBIGUOUS' | 'UNCLASSIFIED';
+  lifecycleStatus: 'OBSERVED' | 'ACTIVE' | 'MODIFIED' | 'CLOSED' | 'CANCELLED' | 'AMBIGUOUS' | 'UNCLASSIFIED' | 'SOURCE_DELETED';
   version: number;
   lastActionType: string;
   createdAt: string;
@@ -98,6 +98,10 @@ interface StoredMessage {
   media?: { kind: string; reference: string };
   metadata: Record<string, string | number | boolean | null>;
   receivedAt: string;
+  /** Telegram reported the message deleted; its text has been erased (retention policy §3). */
+  deletedAtSource?: string;
+  /** Text erased by deletion or the 90-day retention job. */
+  contentPurgedAt?: string;
   signal: SignalObservation;
 }
 
@@ -969,7 +973,7 @@ export default function ObservatoryDashboard() {
                             </span>
                           )}
                           <span className={`status-pill ${statusClass}`}>
-                            {sig.lifecycleStatus}
+                            {sig.lifecycleStatus === 'SOURCE_DELETED' ? 'SOURCE DELETED' : sig.lifecycleStatus}
                           </span>
                         </div>
 
@@ -1396,8 +1400,12 @@ export default function ObservatoryDashboard() {
                           <span>Telegram Message ID: <strong>#{msg.telegramMessageId}</strong></span>
                         </div>
 
-                        <pre className="raw-message-content">
-                          {msg.content || '(Empty message text or media caption)'}
+                        <pre className={`raw-message-content${msg.contentPurgedAt ? ' raw-message-purged' : ''}`}>
+                          {msg.deletedAtSource
+                            ? `(Deleted at source on ${formatTimestamp(msg.deletedAtSource)}. Text erased.)`
+                            : msg.contentPurgedAt
+                              ? `(Content expired under the 90-day retention policy on ${formatTimestamp(msg.contentPurgedAt)}.)`
+                              : msg.content || '(Empty message text or media caption)'}
                         </pre>
 
                         {/* Matched Evidence Spans */}

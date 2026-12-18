@@ -138,3 +138,28 @@ npm run dev:listener
 **Not yet:**
 - Missed messages are not recovered after downtime. Downtime is recorded as a `WORKER_STOPPED` gap; bounded catch-up is step 3b.
 - Deletions are counted but not applied yet (step 4).
+
+## Retention job (90 days)
+
+The ingestion worker runs it automatically at start-up and then every 24 hours. To run it by hand (postgres mode):
+
+```powershell
+npm run retention:run -- --dry-run
+```
+```powershell
+npm run retention:run
+```
+
+**What it does** (retention policy §4):
+- deletes signals not updated for 90 days, with their revisions;
+- deletes messages older than 90 days that no remaining signal uses;
+- erases the text of older messages that a live signal still uses, leaving a tombstone;
+- prunes gap records older than 90 days.
+
+It prints counts only. **The dry run** executes the same statements in a transaction and rolls back, so it changes nothing.
+
+**Note:** this also applies to the synthetic fixture rows already in `buckslink` (received around 2026-10-22). They become eligible around 2027-01-20.
+
+**Telegram deletions** are applied by the worker as they arrive:
+- the text is erased immediately;
+- signals that started from a deleted message get status `SOURCE_DELETED`.

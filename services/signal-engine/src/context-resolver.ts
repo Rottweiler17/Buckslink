@@ -186,8 +186,8 @@ export class SignalContextResolver {
       // Unambiguous target signal found!
       const target = targetSignal.signal;
 
-      // Check if target signal is already terminal (CLOSED or CANCELLED)
-      if (target.lifecycleStatus === 'CLOSED' || target.lifecycleStatus === 'CANCELLED') {
+      // Check if target signal is already terminal (CLOSED, CANCELLED or SOURCE_DELETED)
+      if (target.lifecycleStatus === 'CLOSED' || target.lifecycleStatus === 'CANCELLED' || target.lifecycleStatus === 'SOURCE_DELETED') {
         const ambiguousObs: SignalObservation = {
           ...observation,
           classification: 'AMBIGUOUS',

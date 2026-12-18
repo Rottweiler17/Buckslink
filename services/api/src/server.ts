@@ -39,7 +39,7 @@ import {
 const messageQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
 const signalQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
-  status: z.enum(['OBSERVED', 'ACTIVE', 'MODIFIED', 'CLOSED', 'CANCELLED', 'AMBIGUOUS', 'UNCLASSIFIED']).optional(),
+  status: z.enum(['OBSERVED', 'ACTIVE', 'MODIFIED', 'CLOSED', 'CANCELLED', 'AMBIGUOUS', 'UNCLASSIFIED', 'SOURCE_DELETED']).optional(),
   instrument: z.string().trim().toUpperCase().optional(),
 });
 const sourceInput = z.object({ telegramChatId: z.string().regex(/^-?\d+$/), displayTitle: z.string().trim().min(1).max(256), enabled: z.boolean() }).strict();

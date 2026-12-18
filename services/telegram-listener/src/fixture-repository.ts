@@ -8,9 +8,11 @@ import { SignalContextResolver } from '../../signal-engine/src/context-resolver.
 import {
   DEFAULT_WORKSPACE_ID,
   type IngestedMessage,
+  type DeletionResult,
   type IngestGapReason,
   type IngestStatus,
   type IngestTarget,
+  type RetentionResult,
   type ObservatoryRepository,
   type StoredMessage,
   type StoredRevision,
@@ -511,6 +513,84 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
 
   async recordIngestGap(gap: { sourceId: string; gapFrom: string; gapTo: string; reason: IngestGapReason; skippedMessages?: number }): Promise<void> {
     this.ingestGaps.push({ ...gap });
+  }
+
+  /** Erases content of one stored message, its revisions and the evidence spans sourced from it. */
+  private purgeFixtureMessage(state: FixtureState, deletedAtSource: boolean, nowIso: string): void {
+    const { content: _content, media: _media, ...rest } = state.message;
+    void _content; void _media;
+    state.message = {
+      ...rest,
+      metadata: {},
+      contentPurgedAt: state.message.contentPurgedAt ?? nowIso,
+      ...(deletedAtSource ? { deletedAtSource: state.message.deletedAtSource ?? nowIso } : (state.message.deletedAtSource ? { deletedAtSource: state.message.deletedAtSource } : {})),
+    };
+    state.revisions = state.revisions.map(({ content: _c, ...revision }) => { void _c; return revision; });
+    for (const entry of this.signals.values()) {
+      if (entry.signal.sourceId !== state.source.id) continue;
+      entry.revisions = entry.revisions.map((revision) =>
+        revision.telegramMessageId === state.message.telegramMessageId
+          ? { ...revision, structuredInterpretation: { ...revision.structuredInterpretation, evidence: { ...revision.structuredInterpretation.evidence, spans: [] } } }
+          : revision);
+    }
+  }
+
+  async applySourceDeletion(workspaceId: string, deletion: { sourceTelegramChatId?: string; telegramMessageIds: string[] }): Promise<DeletionResult> {
+    const ids = new Set(deletion.telegramMessageIds);
+    const nowIso = new Date().toISOString();
+    let messagesPurged = 0;
+    let signalsMarkedDeleted = 0;
+    for (const state of this.messages.values()) {
+      if (state.source.workspaceId !== workspaceId || !ids.has(state.message.telegramMessageId)) continue;
+      const chatId = state.source.telegramChatId;
+      const matchesChat = deletion.sourceTelegramChatId !== undefined
+        ? chatId === deletion.sourceTelegramChatId
+        : /^-\d+$/.test(chatId) && !chatId.startsWith('-100'); // basic-group sources only
+      if (!matchesChat) continue;
+      this.purgeFixtureMessage(state, true, nowIso);
+      messagesPurged += 1;
+      for (const entry of this.signals.values()) {
+        if (entry.signal.sourceId === state.source.id && entry.signal.rootTelegramMessageId === state.message.telegramMessageId && entry.signal.lifecycleStatus !== 'SOURCE_DELETED') {
+          entry.signal = { ...entry.signal, lifecycleStatus: 'SOURCE_DELETED', updatedAt: nowIso };
+          signalsMarkedDeleted += 1;
+        }
+      }
+    }
+    return { messagesPurged, signalsMarkedDeleted };
+  }
+
+  async runRetention(options: { now: Date; retentionDays: number; dryRun?: boolean }): Promise<RetentionResult> {
+    const cutoff = options.now.getTime() - options.retentionDays * 24 * 60 * 60 * 1000;
+    const nowIso = options.now.toISOString();
+    const expiredSignals = [...this.signals.entries()].filter(([, e]) => new Date(e.signal.updatedAt).getTime() < cutoff);
+    const remaining = [...this.signals.values()].filter((e) => new Date(e.signal.updatedAt).getTime() >= cutoff);
+    const referenced = (state: FixtureState) => remaining.some((e) =>
+      e.signal.sourceId === state.source.id &&
+      (e.signal.rootTelegramMessageId === state.message.telegramMessageId || e.revisions.some((r) => r.telegramMessageId === state.message.telegramMessageId)));
+    const expiredMessages = [...this.messages.entries()].filter(([, st]) => new Date(st.message.receivedAt).getTime() < cutoff);
+    const toDelete = expiredMessages.filter(([, st]) => !referenced(st));
+    const toTombstone = expiredMessages.filter(([, st]) => referenced(st) && !st.message.contentPurgedAt);
+    const expiredGaps = this.ingestGaps.filter((g) => new Date(g.gapTo).getTime() < cutoff);
+    const result: RetentionResult = {
+      signalsDeleted: expiredSignals.length,
+      signalRevisionsDeleted: expiredSignals.reduce((n, [, e]) => n + e.revisions.length, 0),
+      messagesDeleted: toDelete.length,
+      messagesTombstoned: toTombstone.length,
+      gapsDeleted: expiredGaps.length,
+    };
+    if (options.dryRun) return result;
+    for (const [id] of expiredSignals) this.signals.delete(id);
+    for (const [key] of toDelete) this.messages.delete(key);
+    for (const [, state] of toTombstone) this.purgeFixtureMessage(state, false, nowIso);
+    for (const gap of expiredGaps) this.ingestGaps.splice(this.ingestGaps.indexOf(gap), 1);
+    return result;
+  }
+
+  /** Test helper: shifts stored timestamps into the past to exercise retention. */
+  backdateForTests(days: number): void {
+    const shift = (iso: string) => new Date(new Date(iso).getTime() - days * 24 * 60 * 60 * 1000).toISOString();
+    for (const state of this.messages.values()) state.message = { ...state.message, receivedAt: shift(state.message.receivedAt) };
+    for (const entry of this.signals.values()) entry.signal = { ...entry.signal, updatedAt: shift(entry.signal.updatedAt) };
   }
 
   async health(): Promise<boolean> { return true; }

@@ -18,15 +18,17 @@ import {
   type ObservatoryRepository,
   type StoredMessage,
   type StoredSource,
+  type DeletionResult,
   type IngestGapReason,
   type IngestStatus,
   type IngestTarget,
+  type RetentionResult,
   type StoredTelegramConnection,
   type UpsertConnectionInput,
 } from './repository.js';
 
 type DbSource = { id: string; workspace_id?: string; telegram_chat_id: string; display_title: string; enabled: boolean; created_at: Date; updated_at: Date };
-type DbMessage = { id: string; source_id: string; telegram_message_id: string; reply_to_telegram_message_id: string | null; content: string | null; message_at: Date; edited_at: Date | null; media_metadata: StoredMessage['media'] | null; raw_event_metadata: StoredMessage['metadata']; received_at: Date };
+type DbMessage = { id: string; source_id: string; telegram_message_id: string; reply_to_telegram_message_id: string | null; content: string | null; message_at: Date; edited_at: Date | null; media_metadata: StoredMessage['media'] | null; raw_event_metadata: StoredMessage['metadata']; received_at: Date; deleted_at_source?: Date | null; content_purged_at?: Date | null };
 
 type DbSignalRow = {
   id: string;
@@ -80,6 +82,8 @@ const messageFromRow = (row: DbMessage): StoredMessage => ({
   ...(row.media_metadata ? { media: row.media_metadata } : {}),
   metadata: row.raw_event_metadata,
   receivedAt: iso(row.received_at),
+  ...(row.deleted_at_source ? { deletedAtSource: iso(row.deleted_at_source) } : {}),
+  ...(row.content_purged_at ? { contentPurgedAt: iso(row.content_purged_at) } : {}),
 });
 
 const signalFromRow = (row: DbSignalRow, revisions?: SignalRevisionRecord[]): StoredSignal => ({
@@ -324,7 +328,8 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
   async listMessages(limit: number, workspaceId?: string): Promise<StoredMessage[]> {
     if (workspaceId) {
       const result = await this.pool.query<DbMessage>(
-        `SELECT m.id, m.source_id, m.telegram_message_id, m.reply_to_telegram_message_id, m.content, m.message_at, m.edited_at, m.media_metadata, m.raw_event_metadata, m.received_at
+        `SELECT m.id, m.source_id, m.telegram_message_id, m.reply_to_telegram_message_id, m.content, m.message_at, m.edited_at, m.media_metadata, m.raw_event_metadata, m.received_at,
+                m.deleted_at_source, m.content_purged_at
          FROM ${this.tables.messages} m
          JOIN ${this.tables.sources} s ON s.id = m.source_id
          WHERE s.workspace_id = $2
@@ -937,6 +942,128 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
       ...(r.last_message_at ? { lastMessageAt: iso(r.last_message_at) } : {}),
       ...(r.last_received_at ? { lastReceivedAt: iso(r.last_received_at) } : {}),
     }));
+  }
+
+  /**
+   * Erases text, caption, media and event metadata of the given messages and of their revisions, plus
+   * verbatim evidence spans in signal revisions sourced from them. Keeps the rows (tombstones) so
+   * foreign keys from signals stay valid. Runs on the caller's transaction client.
+   */
+  private async purgeMessageContent(client: import('pg').PoolClient, messageIds: string[], deletedAtSource: boolean): Promise<void> {
+    if (messageIds.length === 0) return;
+    await client.query(
+      `UPDATE ${this.tables.messages}
+       SET content = NULL, media_metadata = NULL, raw_event_metadata = '{}'::jsonb,
+           content_purged_at = COALESCE(content_purged_at, now())
+           ${deletedAtSource ? ', deleted_at_source = COALESCE(deleted_at_source, now())' : ''}
+       WHERE id = ANY($1::uuid[])`,
+      [messageIds]
+    );
+    await client.query(
+      `UPDATE ${this.tables.revisions}
+       SET content_snapshot = NULL, event_metadata = '{}'::jsonb, content_purged_at = COALESCE(content_purged_at, now())
+       WHERE message_id = ANY($1::uuid[])`,
+      [messageIds]
+    );
+    await client.query(
+      `UPDATE ${this.tables.signalRevisions}
+       SET structured_interpretation = jsonb_set(structured_interpretation, '{evidence,spans}', '[]'::jsonb, true)
+       WHERE source_message_id = ANY($1::uuid[]) AND structured_interpretation ? 'evidence'`,
+      [messageIds]
+    );
+  }
+
+  async applySourceDeletion(workspaceId: string, deletion: { sourceTelegramChatId?: string; telegramMessageIds: string[] }): Promise<DeletionResult> {
+    const ids = deletion.telegramMessageIds.filter((id) => /^[1-9]\d{0,19}$/.test(id));
+    if (ids.length === 0) return { messagesPurged: 0, signalsMarkedDeleted: 0 };
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Channel deletions name their chat. Basic-group deletions do not (message IDs are account-wide
+      // for basic groups), so they match the workspace's basic-group sources: marked IDs in (-1e12, 0).
+      const targets = await client.query<{ id: string }>(
+        `SELECT m.id FROM ${this.tables.messages} m
+         JOIN ${this.tables.sources} s ON s.id = m.source_id
+         WHERE s.workspace_id = $1
+           AND m.telegram_message_id = ANY($2::bigint[])
+           AND (
+             ($3::bigint IS NOT NULL AND s.telegram_chat_id = $3::bigint)
+             OR ($3::bigint IS NULL AND s.telegram_chat_id < 0 AND s.telegram_chat_id > -1000000000000)
+           )
+         FOR UPDATE OF m`,
+        [workspaceId, ids, deletion.sourceTelegramChatId ?? null]
+      );
+      const messageIds = targets.rows.map((r) => r.id);
+      await this.purgeMessageContent(client, messageIds, true);
+      const marked = messageIds.length === 0 ? { rowCount: 0 } : await client.query(
+        `UPDATE ${this.tables.signals} SET lifecycle_status = 'SOURCE_DELETED', updated_at = now()
+         WHERE root_message_id = ANY($1::uuid[]) AND lifecycle_status <> 'SOURCE_DELETED'`,
+        [messageIds]
+      );
+      await client.query('COMMIT');
+      return { messagesPurged: messageIds.length, signalsMarkedDeleted: marked.rowCount ?? 0 };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async runRetention(options: { now: Date; retentionDays: number; dryRun?: boolean }): Promise<RetentionResult> {
+    const cutoff = new Date(options.now.getTime() - options.retentionDays * 24 * 60 * 60 * 1000);
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // 1. Signals not updated within the window, with their revisions (R2).
+      const expiredSignals = await client.query<{ id: string }>(
+        `SELECT id FROM ${this.tables.signals} WHERE updated_at < $1 FOR UPDATE`, [cutoff]
+      );
+      const signalIds = expiredSignals.rows.map((r) => r.id);
+      const revisionsDeleted = signalIds.length === 0 ? { rowCount: 0 } : await client.query(
+        `DELETE FROM ${this.tables.signalRevisions} WHERE signal_id = ANY($1::uuid[])`, [signalIds]
+      );
+      if (signalIds.length > 0) await client.query(`DELETE FROM ${this.tables.signals} WHERE id = ANY($1::uuid[])`, [signalIds]);
+
+      // 2. Expired messages no longer referenced by any remaining signal or signal revision (R1).
+      const deletable = await client.query<{ id: string }>(
+        `SELECT m.id FROM ${this.tables.messages} m
+         WHERE m.received_at < $1
+           AND NOT EXISTS (SELECT 1 FROM ${this.tables.signals} s WHERE s.root_message_id = m.id)
+           AND NOT EXISTS (SELECT 1 FROM ${this.tables.signalRevisions} r WHERE r.source_message_id = m.id)
+         FOR UPDATE OF m`,
+        [cutoff]
+      );
+      const deleteIds = deletable.rows.map((r) => r.id);
+      if (deleteIds.length > 0) {
+        await client.query(`DELETE FROM ${this.tables.revisions} WHERE message_id = ANY($1::uuid[])`, [deleteIds]);
+        await client.query(`DELETE FROM ${this.tables.messages} WHERE id = ANY($1::uuid[])`, [deleteIds]);
+      }
+
+      // 3. Expired messages still referenced by a live signal: keep a tombstone, erase the content.
+      const toTombstone = await client.query<{ id: string }>(
+        `SELECT id FROM ${this.tables.messages} WHERE received_at < $1 AND content_purged_at IS NULL FOR UPDATE`, [cutoff]
+      );
+      const tombstoneIds = toTombstone.rows.map((r) => r.id);
+      await this.purgeMessageContent(client, tombstoneIds, false);
+
+      // 4. Gap log entries older than the window.
+      const gaps = await client.query(`DELETE FROM ${this.tables.ingestGaps} WHERE detected_at < $1`, [cutoff]);
+
+      await client.query(options.dryRun ? 'ROLLBACK' : 'COMMIT');
+      return {
+        signalsDeleted: signalIds.length,
+        signalRevisionsDeleted: revisionsDeleted.rowCount ?? 0,
+        messagesDeleted: deleteIds.length,
+        messagesTombstoned: tombstoneIds.length,
+        gapsDeleted: gaps.rowCount ?? 0,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async health(): Promise<boolean> {

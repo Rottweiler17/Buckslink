@@ -8,7 +8,9 @@ export type SignalLifecycleStatus =
   | 'CLOSED'
   | 'CANCELLED'
   | 'AMBIGUOUS'
-  | 'UNCLASSIFIED';
+  | 'UNCLASSIFIED'
+  /** The root Telegram message was deleted at its source (retention policy R4; migration 007). Terminal. */
+  | 'SOURCE_DELETED';
 
 export type SignalActionType =
   | 'ENTRY'

@@ -1500,3 +1500,15 @@ body {
 .tg-api-notice li {
   margin-top: 4px;
 }
+
+/* ---------- Retention / deletion (5B step 4) ---------- */
+.status-source_deleted {
+  background: var(--color-sell-bg);
+  color: var(--text-muted);
+  border: 1px dashed var(--border-accent);
+}
+
+.raw-message-purged {
+  font-style: italic;
+  color: var(--text-muted);
+}

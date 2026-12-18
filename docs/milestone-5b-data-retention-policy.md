@@ -22,7 +22,7 @@
 | Raw event metadata | `raw_event_metadata`, `event_metadata` | Same as the text | Minimised to IDs, timestamps and edit flags |
 | Media | Not stored | Never | Only the media *kind* is recorded. Bytes are never downloaded. |
 | Sender identity in groups | Not stored | Never (R3) | Signals are tracked per chat, not per person |
-| Structured signals and signal revisions | `signals`, `signal_revisions` | **Deleted 90 days after the signal's last update** (R2) | Revisions include `evidence.spans`, which are verbatim excerpts, so they share the signal's lifetime. **Consequence the owner accepted:** no signal history older than about 90 days. |
+| Structured signals and signal revisions | `signals`, `signal_revisions` | **Deleted 90 days after the signal's last update** (R2) | `evidence.spans` are verbatim excerpts, so they are erased **together with the source message's text** (on deletion or expiry), even when the signal itself is still retained. **Consequence the owner accepted:** no signal history older than about 90 days. |
 | Discovered-channel directory | `telegram_discovered_channels` | Until disconnect | Already implemented |
 | Account profile (phone, name, username, user ID) | `telegram_connections` | Until disconnect | Phone at rest is still an open decision (5A status §3) |
 | Ingest checkpoints | `telegram_ingest_state` (ADR-003) | Until disconnect | No message content |
@@ -72,3 +72,13 @@ A **daily retention job** (in the worker, per ADR-003) does the following in bat
 | R6 | Log retention | **30 days** |
 
 **Owner sign-off:** ☑ Approved, 2026-12-17.
+
+## 6. Implementation status (2026-12-18, 5B step 4)
+
+**Implemented:** §3 deletion handling and §4 items 1–4.
+* `applySourceDeletion` and `runRetention`, in PostgreSQL (one transaction each) and the fixture repository.
+* The worker applies deletions immediately and runs retention at start-up and then every 24 h.
+* Manual command: `npm run retention:run -- --dry-run` (a dry run rolls back).
+* The dashboard shows "Deleted at source" and "Content expired" labels and a `SOURCE DELETED` status.
+
+**Clarification:** evidence spans are erased with their source message's text, not only when the signal expires. This is the stricter reading of "no text remains after purge".
