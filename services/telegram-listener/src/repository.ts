@@ -77,10 +77,20 @@ export const RETENTION_DAYS = 90;
 export type IngestStatus = 'STARTING' | 'RUNNING' | 'CATCHING_UP' | 'BACKOFF' | 'STOPPED' | 'ERROR';
 export type IngestGapReason = 'CATCHUP_TIME_LIMIT' | 'CATCHUP_COUNT_LIMIT' | 'UPDATE_STATE_LOST' | 'WORKER_STOPPED';
 
+/** MTProto account-level update state (`updates.state`); `date` is Unix seconds. Step 3b. */
+export interface AccountUpdateState {
+  pts: number;
+  qts: number;
+  date: number;
+  seq: number;
+}
+
 export interface IngestTarget {
   workspaceId: string;
   sessionEncrypted: string;
   ingestHeartbeatAt?: string;
+  /** Stored account update position (telegram_connections.update_*), if the worker has saved one. */
+  updateState?: AccountUpdateState;
 }
 
 export interface UpsertConnectionInput {
@@ -148,6 +158,13 @@ export interface ObservatoryRepository {
   /** Advances the per-source checkpoint (never moves backwards). */
   recordIngestCheckpoint?(sourceId: string, telegramMessageId: string, messageAt: string): Promise<void>;
   recordIngestGap?(gap: { sourceId: string; gapFrom: string; gapTo: string; reason: IngestGapReason; skippedMessages?: number }): Promise<void>;
+  // Step 3b: bounded gap recovery position (no message content)
+  /** Saves the account update position on the connection row; no-op if the connection is gone. */
+  saveIngestUpdateState?(workspaceId: string, state: AccountUpdateState): Promise<void>;
+  /** Stored channel `pts` per source of the workspace (sources without one are omitted). */
+  listIngestChannelPts?(workspaceId: string): Promise<Array<{ sourceId: string; channelPts: number }>>;
+  /** Saves (or clears, with null) one source's channel `pts`. */
+  saveIngestChannelPts?(sourceId: string, channelPts: number | null): Promise<void>;
 
   // Milestone 5B step 4: deletion handling and retention (retention policy §3–§4)
   /**

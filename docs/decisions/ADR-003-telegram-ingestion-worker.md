@@ -116,8 +116,28 @@ The worker must **never** call:
 **Differences from the text above:**
 * A fatal session error sets `telegram_connections.ingest_status = 'ERROR'` and `ingest_error_code`. It does **not** change the connection's own `status`, so the API's login and disconnect flows are unaffected. Reconnecting the account (a new `session_encrypted`) restarts the worker.
 * The reconcile tick is **10 s** rather than 30 s, so a retry waits at most about 10 s past its backoff.
-* **Bounded gap catch-up (§5) is deferred to step 3b.** Until then, downtime since the last heartbeat (over 2 minutes) is recorded as a `WORKER_STOPPED` gap per enabled chat, with `skipped_messages` unknown.
+* **Bounded gap catch-up (§5)** is implemented (step 3b, 2026-12-18); see the step 3b section below. `WORKER_STOPPED` gaps are now recorded only when no update position has been saved yet (a worker that ran before step 3b).
 * **Deletions** are applied immediately (step 4, done 2026-12-18): content purge, tombstone and `SOURCE_DELETED`. The 90-day retention job runs at start-up and every 24 h.
 * A storage failure while saving a message is counted and logged by error code; that message is not retried.
 
 **Known operational consideration:** the API (short-lived discovery calls) and the worker (long-lived connection) use the same Telegram authorization concurrently from the same host. MTProto permits this. `AUTH_KEY_DUPLICATED` is treated as fatal if Telegram ever rejects it.
+
+## Implementation status (2026-12-18, step 3b: bounded gap recovery)
+
+**Implemented:** `ingest-catchup.ts` (pure bound and sequence tracking), recovery calls in `telegram-update-source.ts`, worker wiring in `ingest-worker.ts`, and repository methods for the saved position (no schema change; migration 006 columns).
+
+**How it works:**
+* GramJS 2.26.22 has no working catch-up (`catchUp()` is an empty TODO), so BucksLink calls the MTProto recovery methods itself, only from the update source:
+  * `updates.getState`: the current position, on first start or when a position is lost;
+  * `updates.getDifference`: missed account updates, at most 10 slices, with `pts_total_limit` 5000;
+  * `updates.getChannelDifference`: missed updates of one **allowlisted** channel, only when Telegram reports it as too far behind (`updateChannelTooLong`) or a live hole was seen; at most 5 pages of 100.
+* Live updates are received as raw updates (one `Raw` handler instead of three message events) because only those carry `pts` / `pts_count`.
+* The worker holds live updates while recovering, applies the 24 h / 500-per-chat bound (earliest first, contiguous from the stop point), records the rest as gaps, then processes the held updates in order.
+* The saved position only advances after the updates before it were processed, and never past a hole.
+* A test asserts that the recovery calls appear only in the update source and always carry the caps; dialog, participant and full-channel calls are added to the banned list.
+
+**Differences from the text above:**
+* **Downtime over 24 hours:** nothing is fetched; the whole period is recorded as a `CATCHUP_TIME_LIMIT` gap per enabled chat. Recovery reads forward from the stop point, so it would only return messages older than the bound. *(Owner to confirm.)*
+* **The 500 cap keeps the earliest 500** after the stop point (contiguous history), not the latest. When a channel hits the cap, its saved position is cleared and re-adopted from the next live update, so later checks do not page past the cap.
+* Basic-group recovery shares the account sequence, so a "too long" answer there records `UPDATE_STATE_LOST` for every enabled chat.
+* Channels that Telegram does not flag are assumed to be covered by the account difference (MTProto behaviour). This is checked in the step 6 live test.

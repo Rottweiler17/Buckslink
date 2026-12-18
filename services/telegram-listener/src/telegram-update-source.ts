@@ -1,25 +1,50 @@
 /**
- * Milestone 5B, step 3: long-lived Telegram update reception (ADR-003).
+ * Milestone 5B, steps 3 and 3b: long-lived Telegram update reception (ADR-003).
  *
  * LISTEN-ONLY (terms review C3/C6). This file must never reference read-receipt, online-status,
  * typing, send/forward/react/join/leave, or history-fetch APIs. tests/ingest-worker.test.ts scans it
  * and fails if it does.
  *
  * The GramJS client receives updates passively: connect, one getMe() call (Telegram only starts
- * pushing updates to a connection after it has made a request), then event handlers. Mapping from
- * GramJS objects to RawTelegramUpdate is done by pure functions so it can be tested without GramJS.
+ * pushing updates to a connection after it has made a request), then one raw-update handler. Raw
+ * updates (rather than GramJS's message events) are used because they carry the MTProto sequence
+ * numbers (`pts`, `pts_count`) that bounded gap recovery needs.
+ *
+ * Step 3b: the only other Telegram calls are the ADR-003 §5 exception, update-state recovery:
+ *   - updates.getState: the account's current update position (first start, or after a lost state);
+ *   - updates.getDifference: updates the account missed since a stored position (capped);
+ *   - updates.getChannelDifference: the same for one allowlisted channel, at most 5 pages of 100.
+ * None of these mark anything read or change online status. Bounding (24 h / 500 per chat) is applied
+ * by the worker (ingest-catchup.ts); this file only fetches and maps.
+ *
+ * Mapping from GramJS objects to RawTelegramUpdate is done by pure functions so it can be tested
+ * without GramJS. No sender fields are ever copied.
  */
-import { TelegramClient } from 'telegram';
+import { Api, TelegramClient, helpers } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
-import { NewMessage, type NewMessageEvent } from 'telegram/events/index.js';
-import { EditedMessage, type EditedMessageEvent } from 'telegram/events/EditedMessage.js';
-import { DeletedMessage, type DeletedMessageEvent } from 'telegram/events/DeletedMessage.js';
+import { Raw } from 'telegram/events/Raw.js';
 import { Logger, LogLevel } from 'telegram/extensions/Logger.js';
+import {
+  ACCOUNT_DIFFERENCE_MAX_SLICES,
+  ACCOUNT_PTS_TOTAL_LIMIT,
+  CHANNEL_DIFFERENCE_MAX_PAGES,
+  CHANNEL_DIFFERENCE_PAGE_LIMIT,
+  type AccountUpdateState,
+  type LostRange,
+  type MissedUpdatesRequest,
+  type MissedUpdatesResult,
+  type SequenceMark,
+} from './ingest-catchup.js';
 import { toMarkedChatId, type MediaKind, type RawDeleteUpdate, type RawMessageUpdate, type RawTelegramUpdate } from './ingest-normalizer.js';
 
 export interface UpdateSourceHandlers {
   /** Called for every received update, in arrival order. */
   onUpdate(update: RawTelegramUpdate): void;
+  /**
+   * Called after onUpdate (or alone, for updates that carry no message) with the update's position in
+   * its MTProto sequence, in arrival order. Optional so simple sources need not report it.
+   */
+  onSequence?(mark: SequenceMark): void;
   /** Connection-level failure (lost connection, revoked session). The worker decides on retry. */
   onError(error: unknown): void;
 }
@@ -30,11 +55,24 @@ export interface ITelegramUpdateSource {
   isConnected(): boolean;
   /** Disconnects without logging the session out. */
   stop(): Promise<void>;
+  /** Step 3b. The account's current update position (updates.getState). */
+  getUpdateState?(): Promise<AccountUpdateState>;
+  /** Step 3b. Updates missed since the given position, capped by request count. Unbounded by age/count. */
+  fetchMissedUpdates?(request: MissedUpdatesRequest): Promise<MissedUpdatesResult>;
 }
 
 // ---------------------------------------------------------------------------------------------
-// Pure mapping (duck-typed on GramJS Api.Message so it is testable with plain objects)
+// Pure mapping (duck-typed on GramJS TL objects so it is testable with plain objects)
 // ---------------------------------------------------------------------------------------------
+
+type IdLike = { toString(): string };
+
+export interface GramJsPeerLike {
+  className?: string;
+  channelId?: IdLike;
+  chatId?: IdLike;
+  userId?: IdLike;
+}
 
 export interface GramJsMessageLike {
   id: number;
@@ -45,7 +83,10 @@ export interface GramJsMessageLike {
   action?: unknown;
   media?: { className?: string; document?: { mimeType?: string } } | null;
   replyTo?: { replyToMsgId?: number } | null;
-  chatId?: { toString(): string } | null;
+  /** GramJS's computed marked chat ID (present on messages built by GramJS events). */
+  chatId?: IdLike | null;
+  /** Raw peer (present on every TL message). */
+  peerId?: GramJsPeerLike | null;
 }
 
 function mediaKindOf(media: GramJsMessageLike['media']): MediaKind | undefined {
@@ -69,9 +110,18 @@ function mediaKindOf(media: GramJsMessageLike['media']): MediaKind | undefined {
   }
 }
 
+/** Marked chat ID from a raw peer. User peers (private chats) give undefined: never ingested. */
+export function markedChatIdOfPeer(peer: GramJsPeerLike | null | undefined): string | undefined {
+  if (!peer) return undefined;
+  if (peer.channelId !== undefined && peer.channelId !== null) return toMarkedChatId({ channelId: peer.channelId.toString() });
+  if (peer.chatId !== undefined && peer.chatId !== null) return toMarkedChatId({ chatId: peer.chatId.toString() });
+  return undefined;
+}
+
 /** Maps a GramJS message (new or edited) to the normalizer's input. Copies no sender fields. */
 export function mapGramJsMessage(type: 'new' | 'edit', message: GramJsMessageLike): RawMessageUpdate | undefined {
-  const chatId = message.chatId ? message.chatId.toString() : undefined;
+  if (message.className === 'MessageEmpty') return undefined;
+  const chatId = markedChatIdOfPeer(message.peerId) ?? (message.chatId ? message.chatId.toString() : undefined);
   if (!chatId) return undefined;
   const mediaKind = mediaKindOf(message.media);
   return {
@@ -88,10 +138,121 @@ export function mapGramJsMessage(type: 'new' | 'edit', message: GramJsMessageLik
 }
 
 /** Maps a GramJS deletion. Channel deletions carry a PeerChannel; basic-group deletions carry no chat. */
-export function mapGramJsDeletion(deletedIds: number[], peer?: { channelId?: { toString(): string } } | null): RawDeleteUpdate {
+export function mapGramJsDeletion(deletedIds: number[], peer?: { channelId?: IdLike } | null): RawDeleteUpdate {
   const chatId = peer?.channelId !== undefined ? toMarkedChatId({ channelId: peer.channelId.toString() }) : undefined;
   return { type: 'delete', ...(chatId ? { chatId } : {}), messageIds: deletedIds };
 }
+
+export interface GramJsUpdateLike {
+  className?: string;
+  message?: GramJsMessageLike | string;
+  messages?: number[];
+  channelId?: IdLike;
+  chatId?: IdLike;
+  id?: number;
+  date?: number;
+  pts?: number;
+  ptsCount?: number;
+  replyTo?: { replyToMsgId?: number } | null;
+}
+
+export interface MappedRawUpdate {
+  update?: RawTelegramUpdate;
+  sequence?: SequenceMark;
+  /** updateChannelTooLong: the channel has more missed updates than fit in an account difference. */
+  channelTooLong?: { chatId: string; pts?: number };
+}
+
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
+/**
+ * Maps one raw MTProto update (live, or from a difference's other_updates) to the normalizer input
+ * plus its sequence position. Updates that carry no message but do carry pts/pts_count (read
+ * receipts, pins, ...) yield only a sequence mark so the position stays contiguous.
+ */
+export function mapGramJsRawUpdate(raw: GramJsUpdateLike): MappedRawUpdate {
+  const name = raw.className ?? '';
+  const message = typeof raw.message === 'object' && raw.message !== null ? raw.message : undefined;
+  let update: RawTelegramUpdate | undefined;
+  let channelChat: string | undefined;
+
+  switch (name) {
+    case 'UpdateNewMessage':
+    case 'UpdateNewChannelMessage':
+    case 'UpdateEditMessage':
+    case 'UpdateEditChannelMessage': {
+      if (message) {
+        update = mapGramJsMessage(name.startsWith('UpdateEdit') ? 'edit' : 'new', message);
+        if (name.endsWith('ChannelMessage')) channelChat = markedChatIdOfPeer(message.peerId) ?? update?.chatId;
+      }
+      break;
+    }
+    case 'UpdateDeleteMessages':
+      update = mapGramJsDeletion(raw.messages ?? []);
+      break;
+    case 'UpdateDeleteChannelMessages':
+      update = mapGramJsDeletion(raw.messages ?? [], { channelId: raw.channelId });
+      channelChat = raw.channelId !== undefined ? toMarkedChatId({ channelId: raw.channelId.toString() }) : undefined;
+      break;
+    case 'UpdateShortChatMessage':
+      // Basic-group message in short form (no media field in this constructor).
+      if (raw.chatId !== undefined && typeof raw.id === 'number' && typeof raw.date === 'number') {
+        update = {
+          type: 'new',
+          chatId: toMarkedChatId({ chatId: raw.chatId.toString() }) as string,
+          messageId: raw.id,
+          date: raw.date,
+          ...(typeof raw.message === 'string' ? { text: raw.message } : {}),
+          ...(raw.replyTo?.replyToMsgId ? { replyToMessageId: raw.replyTo.replyToMsgId } : {}),
+          isService: false,
+        };
+      }
+      break;
+    case 'UpdateShortMessage':
+      break; // private chat: never ingested, sequence only
+    case 'UpdateChannelTooLong': {
+      const chatId = raw.channelId !== undefined ? toMarkedChatId({ channelId: raw.channelId.toString() }) : undefined;
+      return chatId ? { channelTooLong: { chatId, ...(isCount(raw.pts) ? { pts: raw.pts } : {}) } } : {};
+    }
+    default:
+      if (raw.channelId !== undefined) channelChat = toMarkedChatId({ channelId: raw.channelId.toString() });
+  }
+
+  let sequence: SequenceMark | undefined;
+  if (isCount(raw.pts) && isCount(raw.ptsCount)) {
+    const date = message?.date ?? raw.date;
+    sequence = channelChat
+      ? { scope: 'channel', chatId: channelChat, pts: raw.pts, ptsCount: raw.ptsCount }
+      : { scope: 'account', pts: raw.pts, ptsCount: raw.ptsCount, ...(typeof date === 'number' ? { date } : {}) };
+  }
+  return { ...(update ? { update } : {}), ...(sequence ? { sequence } : {}) };
+}
+
+/**
+ * Maps the content of one difference page into normalizer input: new_messages first, then
+ * other_updates (edits, deletions) in server order, as Telegram documents for applying a difference.
+ */
+export function mapDifferencePage(newMessages: readonly GramJsMessageLike[], otherUpdates: readonly GramJsUpdateLike[]): {
+  updates: RawTelegramUpdate[];
+  channelTooLong: Array<{ chatId: string; pts?: number }>;
+} {
+  const updates: RawTelegramUpdate[] = [];
+  const channelTooLong: Array<{ chatId: string; pts?: number }> = [];
+  for (const message of newMessages) {
+    const mapped = mapGramJsMessage('new', message);
+    if (mapped) updates.push(mapped);
+  }
+  for (const other of otherUpdates) {
+    const mapped = mapGramJsRawUpdate(other);
+    if (mapped.update) updates.push(mapped.update);
+    if (mapped.channelTooLong) channelTooLong.push(mapped.channelTooLong);
+  }
+  return { updates, channelTooLong };
+}
+
+type LongId = Api.InputChannel['accessHash'];
+
+const stateOf = (s: { pts: number; qts: number; date: number; seq: number }): AccountUpdateState => ({ pts: s.pts, qts: s.qts, date: s.date, seq: s.seq });
 
 // ---------------------------------------------------------------------------------------------
 // GramJS implementation
@@ -118,19 +279,11 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
     // harmless read of the account itself; it does not change online status or read state.
     await client.getMe();
 
-    client.addEventHandler((event: NewMessageEvent) => {
-      const raw = mapGramJsMessage('new', event.message as unknown as GramJsMessageLike);
-      if (raw) handlers.onUpdate(raw);
-    }, new NewMessage({}));
-
-    client.addEventHandler((event: EditedMessageEvent) => {
-      const raw = mapGramJsMessage('edit', event.message as unknown as GramJsMessageLike);
-      if (raw) handlers.onUpdate(raw);
-    }, new EditedMessage({}));
-
-    client.addEventHandler((event: DeletedMessageEvent) => {
-      handlers.onUpdate(mapGramJsDeletion(event.deletedIds ?? [], event.peer as { channelId?: { toString(): string } } | undefined));
-    }, new DeletedMessage({}));
+    client.addEventHandler((raw: unknown) => {
+      const mapped = mapGramJsRawUpdate(raw as GramJsUpdateLike);
+      if (mapped.update) handlers.onUpdate(mapped.update);
+      if (mapped.sequence) handlers.onSequence?.(mapped.sequence);
+    }, new Raw({}));
   }
 
   isConnected(): boolean {
@@ -141,5 +294,119 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
     const client = this.client;
     this.client = undefined;
     if (client) await client.disconnect().catch(() => {});
+  }
+
+  private requireClient(): TelegramClient {
+    if (!this.client) throw new Error('NOT_STARTED');
+    return this.client;
+  }
+
+  async getUpdateState(): Promise<AccountUpdateState> {
+    const state = await this.requireClient().invoke(new Api.updates.GetState());
+    return stateOf(state);
+  }
+
+  async fetchMissedUpdates(request: MissedUpdatesRequest): Promise<MissedUpdatesResult> {
+    const client = this.requireClient();
+    const updates: RawTelegramUpdate[] = [];
+    const lost: LostRange[] = [];
+    const channelPts = new Map(request.channelPts);
+    const accessHashes = new Map<string, LongId>(); // marked channel chat ID -> access hash
+    const tooLong = new Map<string, number | undefined>();
+    let account = { ...request.account };
+    let requests = 0;
+
+    const rememberChats = (chats: readonly Api.TypeChat[]): void => {
+      for (const chat of chats) {
+        if (chat instanceof Api.Channel && chat.accessHash !== undefined) {
+          accessHashes.set(toMarkedChatId({ channelId: chat.id.toString() }) as string, chat.accessHash);
+        }
+      }
+    };
+
+    // 1. Account sequence: basic groups, plus channel messages Telegram includes directly.
+    for (let slice = 0; ; slice += 1) {
+      requests += 1;
+      const diff = await client.invoke(new Api.updates.GetDifference({ pts: account.pts, date: account.date, qts: account.qts, ptsTotalLimit: ACCOUNT_PTS_TOTAL_LIMIT }));
+      if (diff instanceof Api.updates.DifferenceEmpty) {
+        account = { ...account, date: diff.date, seq: diff.seq };
+        break;
+      }
+      if (diff instanceof Api.updates.DifferenceTooLong) {
+        lost.push({ reason: 'UPDATE_STATE_LOST' });
+        requests += 1;
+        account = await this.getUpdateState();
+        break;
+      }
+      rememberChats(diff.chats);
+      const page = mapDifferencePage(diff.newMessages as unknown as GramJsMessageLike[], diff.otherUpdates as unknown as GramJsUpdateLike[]);
+      updates.push(...page.updates);
+      for (const entry of page.channelTooLong) tooLong.set(entry.chatId, entry.pts);
+      if (diff instanceof Api.updates.Difference) {
+        account = stateOf(diff.state);
+        break;
+      }
+      account = stateOf(diff.intermediateState);
+      if (slice + 1 >= ACCOUNT_DIFFERENCE_MAX_SLICES) {
+        // Request cap reached: skip the rest of the backlog honestly and resume from now.
+        lost.push({ reason: 'CATCHUP_COUNT_LIMIT' });
+        requests += 1;
+        account = await this.getUpdateState();
+        break;
+      }
+    }
+
+    // 2. Channels Telegram reported as having more missed updates, plus channels with a known live hole.
+    const channels = new Set<string>([...tooLong.keys(), ...(request.recheckChannelIds ?? [])]);
+    for (const chatId of channels) {
+      if (!request.allowlistedChannelIds.has(chatId)) continue; // never fetch anything for other chats
+      const startPts = request.channelPts.get(chatId) ?? tooLong.get(chatId);
+      const channelId = chatId.slice(4); // strip "-100"
+      let accessHash = accessHashes.get(chatId);
+      if (accessHash === undefined) {
+        // Entity cache (filled from live updates); no network call when cached.
+        const input = await client.getInputEntity(helpers.returnBigInt(chatId)).catch(() => undefined);
+        if (input instanceof Api.InputPeerChannel) accessHash = input.accessHash;
+      }
+      if (startPts === undefined || accessHash === undefined) {
+        lost.push({ chatId, reason: 'UPDATE_STATE_LOST' });
+        channelPts.delete(chatId);
+        continue;
+      }
+      const channel = new Api.InputChannel({ channelId: helpers.returnBigInt(channelId), accessHash });
+      let pts: number | undefined = startPts;
+      for (let page = 0; ; page += 1) {
+        requests += 1;
+        const diff: Api.updates.TypeChannelDifference = await client.invoke(new Api.updates.GetChannelDifference({ channel, filter: new Api.ChannelMessagesFilterEmpty(), pts: pts as number, limit: CHANNEL_DIFFERENCE_PAGE_LIMIT }));
+        if (diff instanceof Api.updates.ChannelDifferenceEmpty) {
+          pts = diff.pts;
+          break;
+        }
+        if (diff instanceof Api.updates.ChannelDifferenceTooLong) {
+          // More than one page behind: Telegram returns its latest messages and a new position.
+          lost.push({ chatId, reason: 'UPDATE_STATE_LOST' });
+          const page2 = mapDifferencePage(diff.messages as unknown as GramJsMessageLike[], []);
+          updates.push(...page2.updates);
+          const dialogPts = (diff.dialog as unknown as { pts?: number }).pts;
+          if (typeof dialogPts === 'number') pts = dialogPts;
+          break;
+        }
+        const mapped = mapDifferencePage(diff.newMessages as unknown as GramJsMessageLike[], diff.otherUpdates as unknown as GramJsUpdateLike[]);
+        updates.push(...mapped.updates);
+        pts = diff.pts;
+        if (diff.final) break;
+        if (page + 1 >= CHANNEL_DIFFERENCE_MAX_PAGES) {
+          // 500-message cap reached: the rest is skipped. Forget the position so the next live update
+          // re-adopts it, instead of a later recheck paging on past the cap.
+          lost.push({ chatId, reason: 'CATCHUP_COUNT_LIMIT' });
+          pts = undefined;
+          break;
+        }
+      }
+      if (pts === undefined) channelPts.delete(chatId);
+      else channelPts.set(chatId, pts);
+    }
+
+    return { updates, account, channelPts, lost, requests };
   }
 }

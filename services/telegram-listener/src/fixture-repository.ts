@@ -9,6 +9,7 @@ import {
   DEFAULT_WORKSPACE_ID,
   type IngestedMessage,
   type DeletionResult,
+  type AccountUpdateState,
   type IngestGapReason,
   type IngestStatus,
   type IngestTarget,
@@ -42,6 +43,9 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
   readonly ingestCheckpoints = new Map<string, { lastMessageId: string; lastMessageAt: string; lastReceivedAt: string }>();
   readonly ingestGaps: Array<{ sourceId: string; gapFrom: string; gapTo: string; reason: IngestGapReason; skippedMessages?: number }> = [];
   private readonly ingestLocks = new Set<string>();
+  /** Step 3b: update positions (no content). Public for tests. */
+  readonly ingestUpdateStates = new Map<string, AccountUpdateState>();
+  readonly ingestChannelPts = new Map<string, number>();
   private readonly discoveredChannels = new Map<string, DiscoveredChannel>();
 
   constructor() {
@@ -401,8 +405,12 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
       channelsRemoved += 1;
     }
     for (const [key, source] of this.sources.entries()) {
-      if (key.startsWith(`${workspaceId}:`)) this.ingestCheckpoints.delete(source.id);
+      if (key.startsWith(`${workspaceId}:`)) {
+        this.ingestCheckpoints.delete(source.id);
+        this.ingestChannelPts.delete(source.id);
+      }
     }
+    this.ingestUpdateStates.delete(workspaceId);
     this.connections.delete(workspaceId);
     return { channelsRemoved, sourcesDisabled };
   }
@@ -478,7 +486,27 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
         workspaceId: c.workspaceId,
         sessionEncrypted: c.sessionEncrypted as string,
         ...(c.ingestHeartbeatAt ? { ingestHeartbeatAt: c.ingestHeartbeatAt } : {}),
+        ...(this.ingestUpdateStates.has(c.workspaceId) ? { updateState: { ...(this.ingestUpdateStates.get(c.workspaceId) as AccountUpdateState) } } : {}),
       }));
+  }
+
+  async saveIngestUpdateState(workspaceId: string, state: AccountUpdateState): Promise<void> {
+    if (!this.connections.has(workspaceId)) return;
+    this.ingestUpdateStates.set(workspaceId, { ...state });
+  }
+
+  async listIngestChannelPts(workspaceId: string): Promise<Array<{ sourceId: string; channelPts: number }>> {
+    const result: Array<{ sourceId: string; channelPts: number }> = [];
+    for (const [key, source] of this.sources.entries()) {
+      const pts = this.ingestChannelPts.get(source.id);
+      if (key.startsWith(`${workspaceId}:`) && pts !== undefined) result.push({ sourceId: source.id, channelPts: pts });
+    }
+    return result;
+  }
+
+  async saveIngestChannelPts(sourceId: string, channelPts: number | null): Promise<void> {
+    if (channelPts === null) this.ingestChannelPts.delete(sourceId);
+    else this.ingestChannelPts.set(sourceId, channelPts);
   }
 
   async tryAcquireIngestLock(workspaceId: string): Promise<(() => Promise<void>) | undefined> {

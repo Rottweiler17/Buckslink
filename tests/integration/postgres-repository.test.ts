@@ -608,6 +608,39 @@ if (!testDatabaseUrl) {
     assert.ok(!(await repository.listIngestTargets()).some((t) => t.workspaceId === wsId));
   });
 
+  test('5B step 3b: account update state and channel pts persist, survive a restart, and are removed on disconnect', async () => {
+    const wsId = randomUUID();
+    await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`, [wsId, 'catchup-ws', 'Catch-up Test Workspace']);
+    await repository.upsertConnection!({ workspaceId: wsId, phoneNumber: '+12025550967', sessionEncrypted: 'v1:synthetic', status: 'CONNECTED' });
+    let target = (await repository.listIngestTargets()).find((t) => t.workspaceId === wsId);
+    assert.equal(target?.updateState, undefined, 'no position before the worker saves one');
+
+    await repository.saveIngestUpdateState(wsId, { pts: 1234, qts: 5, date: 1_797_000_000, seq: 77 });
+    const source = await repository.upsertSource({ telegramChatId: '-1009700000001', displayTitle: 'Catch-up synthetic', enabled: true }, wsId);
+    await repository.saveIngestChannelPts(source.id, 900);
+    await repository.recordIngestCheckpoint(source.id, '5', '2026-12-18T10:00:00.000Z');
+    await repository.saveIngestChannelPts(source.id, 950); // update keeps the checkpoint row
+
+    const restarted = new PostgresObservatoryRepository(testDatabaseUrl, schema);
+    try {
+      target = (await restarted.listIngestTargets()).find((t) => t.workspaceId === wsId);
+      assert.deepEqual(target?.updateState, { pts: 1234, qts: 5, date: 1_797_000_000, seq: 77 });
+      assert.deepEqual(await restarted.listIngestChannelPts(wsId), [{ sourceId: source.id, channelPts: 950 }]);
+      assert.equal((await restarted.listIngestCheckpoints(wsId))[0].lastMessageId, '5');
+      await restarted.saveIngestChannelPts(source.id, null);
+      assert.deepEqual(await restarted.listIngestChannelPts(wsId), [], 'null clears the channel position');
+    } finally {
+      await restarted.close();
+    }
+
+    await repository.saveIngestChannelPts(source.id, 960);
+    await repository.disconnectTelegram!(wsId);
+    assert.deepEqual(await repository.listIngestChannelPts(wsId), [], 'channel positions removed on disconnect');
+    await repository.upsertConnection!({ workspaceId: wsId, phoneNumber: '+12025550967', sessionEncrypted: 'v1:synthetic-2', status: 'CONNECTED' });
+    target = (await repository.listIngestTargets()).find((t) => t.workspaceId === wsId);
+    assert.equal(target?.updateState, undefined, 'a reconnected account starts with no position (no backfill, C4)');
+  });
+
   test('5B step 4: deletion purges immediately (SOURCE_DELETED) and 90-day retention deletes or tombstones', async () => {
     const wsId = randomUUID();
     await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`, [wsId, 'retention-ws', 'Retention Test Workspace']);

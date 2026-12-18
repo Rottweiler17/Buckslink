@@ -295,11 +295,12 @@ test('listen-only guard (C3, C6, C4): ingestion code references no forbidden Tel
     'services/telegram-listener/src/telegram-update-source.ts',
     'services/telegram-listener/src/ingest-worker.ts',
     'services/telegram-listener/src/ingest-normalizer.ts',
+    'services/telegram-listener/src/ingest-catchup.ts',
     'services/telegram-listener/src/worker.ts',
   ];
   // Read receipts / online status / typing (C3); send, forward, react, join, leave, invite, delete (C6);
   // history fetching or bulk retrieval (C4).
-  const forbidden = /\b(readHistory|ReadHistory|markAsRead|markRead|ReadMentions|ReadReactions|ReadMessageContents|updateStatus|UpdateStatus|setTyping|SetTyping|sendMessage|SendMessage|sendFile|SendMedia|forwardMessages|ForwardMessages|sendReaction|SendReaction|joinChannel|JoinChannel|leaveChannel|LeaveChannel|ImportChatInvite|deleteMessages|DeleteMessages|getMessages|iterMessages|GetHistory|GetMessages|SearchGlobal|catchUp)\b/;
+  const forbidden = /\b(readHistory|ReadHistory|markAsRead|markRead|ReadMentions|ReadReactions|ReadMessageContents|updateStatus|UpdateStatus|setTyping|SetTyping|sendMessage|SendMessage|sendFile|SendMedia|forwardMessages|ForwardMessages|sendReaction|SendReaction|joinChannel|JoinChannel|leaveChannel|LeaveChannel|ImportChatInvite|deleteMessages|DeleteMessages|getMessages|iterMessages|GetHistory|GetMessages|SearchGlobal|catchUp|getDialogs|iterDialogs|GetDialogs|GetFullChannel|getParticipants|GetParticipants)\b/;
   for (const file of files) {
     const source = await readFile(resolve(process.cwd(), file), 'utf8');
     // Strip comments so the documentation of the ban itself does not trip the guard.
@@ -307,4 +308,21 @@ test('listen-only guard (C3, C6, C4): ingestion code references no forbidden Tel
     const match = code.match(forbidden);
     assert.equal(match, null, `${file} references forbidden API: ${match?.[0]}`);
   }
+});
+
+test('recovery guard (ADR-003 §5): update-state recovery calls appear only in the update source, and are capped', async () => {
+  const strip = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const recovery = /\b(GetDifference|GetChannelDifference|GetState)\b/;
+  for (const file of ['ingest-worker.ts', 'ingest-normalizer.ts', 'ingest-catchup.ts', 'worker.ts', 'retention.ts']) {
+    const code = strip(await readFile(resolve(process.cwd(), 'services/telegram-listener/src', file), 'utf8'));
+    assert.equal(code.match(recovery), null, `${file} must not call Telegram recovery APIs directly`);
+  }
+  const source = strip(await readFile(resolve(process.cwd(), 'services/telegram-listener/src/telegram-update-source.ts'), 'utf8'));
+  // Every channel difference uses the capped page size; every account difference the server-side total cap.
+  assert.equal((source.match(/new Api\.updates\.GetChannelDifference\(/g) ?? []).length, (source.match(/limit: CHANNEL_DIFFERENCE_PAGE_LIMIT/g) ?? []).length);
+  assert.equal((source.match(/new Api\.updates\.GetDifference\(/g) ?? []).length, (source.match(/ptsTotalLimit: ACCOUNT_PTS_TOTAL_LIMIT/g) ?? []).length);
+  const catchup = await import('../services/telegram-listener/src/ingest-catchup.js');
+  assert.equal(catchup.CATCHUP_MAX_AGE_MS, 24 * 60 * 60_000);
+  assert.equal(catchup.CATCHUP_MAX_PER_CHAT, 500);
+  assert.ok(catchup.CHANNEL_DIFFERENCE_PAGE_LIMIT * catchup.CHANNEL_DIFFERENCE_MAX_PAGES <= catchup.CATCHUP_MAX_PER_CHAT);
 });

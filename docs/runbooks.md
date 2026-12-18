@@ -135,9 +135,15 @@ npm run dev:listener
 
 **Logs.** JSON lines with the event name, workspace ID, counts and error codes. They never contain message text.
 
-**Not yet:**
-- Missed messages are not recovered after downtime. Downtime is recorded as a `WORKER_STOPPED` gap; bounded catch-up is step 3b.
-- Deletions are counted but not applied yet (step 4).
+**Missed messages after downtime (step 3b).** The worker saves its Telegram update position (`telegram_connections.update_*`, plus `telegram_ingest_state.channel_pts` per channel). On restart or reconnect:
+- **First start of an account:** it saves the current position and fetches nothing (no history backfill).
+- **Down for up to 24 hours:** it asks Telegram for the missed updates and keeps at most **24 hours** and **500 messages per chat** from your allowlisted chats. Anything beyond that is recorded in `telegram_ingest_gaps` (`CATCHUP_TIME_LIMIT` or `CATCHUP_COUNT_LIMIT`, with the count skipped).
+- **Down for more than 24 hours:** it fetches nothing and records the whole period as a `CATCHUP_TIME_LIMIT` gap for each enabled chat.
+- **Position unrecoverable** (Telegram answers "too long"): `UPDATE_STATE_LOST` gap, then it resumes from now.
+- **While running:** if a live update is missed, it runs the same bounded recovery at most once a minute.
+- Status reads `CATCHING_UP` during recovery. Log events: `ingest.catchup_initialised`, `ingest.catchup_completed` (counts only), `ingest.catchup_skipped_too_old`.
+
+**Deletions** in allowlisted chats are applied immediately (step 4; see the retention job below).
 
 ## Retention job (90 days)
 

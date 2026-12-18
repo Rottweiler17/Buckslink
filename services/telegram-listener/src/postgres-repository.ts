@@ -19,6 +19,7 @@ import {
   type StoredMessage,
   type StoredSource,
   type DeletionResult,
+  type AccountUpdateState,
   type IngestGapReason,
   type IngestStatus,
   type IngestTarget,
@@ -861,15 +862,49 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
   }
 
   async listIngestTargets(): Promise<IngestTarget[]> {
-    const res = await this.pool.query<{ workspace_id: string; session_encrypted: string; ingest_heartbeat_at: Date | null }>(
-      `SELECT workspace_id, session_encrypted, ingest_heartbeat_at FROM ${this.tables.connections}
+    const res = await this.pool.query<{
+      workspace_id: string; session_encrypted: string; ingest_heartbeat_at: Date | null;
+      update_pts: number | null; update_qts: number | null; update_date: Date | null; update_seq: number | null;
+    }>(
+      `SELECT workspace_id, session_encrypted, ingest_heartbeat_at, update_pts, update_qts, update_date, update_seq
+       FROM ${this.tables.connections}
        WHERE status = 'CONNECTED' AND session_encrypted IS NOT NULL`
     );
     return res.rows.map((r) => ({
       workspaceId: r.workspace_id,
       sessionEncrypted: r.session_encrypted,
       ...(r.ingest_heartbeat_at ? { ingestHeartbeatAt: iso(r.ingest_heartbeat_at) } : {}),
+      ...(r.update_pts !== null && r.update_date !== null
+        ? { updateState: { pts: r.update_pts, qts: r.update_qts ?? 0, date: Math.floor(r.update_date.getTime() / 1000), seq: r.update_seq ?? 0 } }
+        : {}),
     }));
+  }
+
+  async saveIngestUpdateState(workspaceId: string, state: AccountUpdateState): Promise<void> {
+    await this.pool.query(
+      `UPDATE ${this.tables.connections}
+       SET update_pts = $2, update_qts = $3, update_date = to_timestamp($4), update_seq = $5
+       WHERE workspace_id = $1`,
+      [workspaceId, state.pts, state.qts, state.date, state.seq]
+    );
+  }
+
+  async listIngestChannelPts(workspaceId: string): Promise<Array<{ sourceId: string; channelPts: number }>> {
+    const res = await this.pool.query<{ source_id: string; channel_pts: number }>(
+      `SELECT st.source_id, st.channel_pts FROM ${this.tables.ingestState} st
+       JOIN ${this.tables.sources} s ON s.id = st.source_id
+       WHERE s.workspace_id = $1 AND st.channel_pts IS NOT NULL`,
+      [workspaceId]
+    );
+    return res.rows.map((r) => ({ sourceId: r.source_id, channelPts: r.channel_pts }));
+  }
+
+  async saveIngestChannelPts(sourceId: string, channelPts: number | null): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO ${this.tables.ingestState} (source_id, channel_pts, updated_at) VALUES ($1, $2, now())
+       ON CONFLICT (source_id) DO UPDATE SET channel_pts = EXCLUDED.channel_pts, updated_at = now()`,
+      [sourceId, channelPts]
+    );
   }
 
   async tryAcquireIngestLock(workspaceId: string): Promise<(() => Promise<void>) | undefined> {
