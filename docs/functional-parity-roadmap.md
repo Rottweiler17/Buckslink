@@ -24,7 +24,7 @@ BucksLink's master specification and `AGENTS.md` prevail over public-reference p
 - Backend data contracts, migrations, filtering, authorization and audit precede dynamic UI. The immediate dashboard work belongs in Phase 1 after the source/message/signal query model exists.
 - Broker, billing, and MCP screens are later product areas; creating a screenshot-like page without the underlying permission/audit behavior is explicitly not parity.
 
-## Current Milestone Status (updated 2026-12-17)
+## Current Milestone Status (updated 2026-12-21)
 
 Repository milestone numbers differ from `Project.md` §16 (see [ADR-002](decisions/ADR-002-telegram-client-in-node-api.md#milestone-numbering-note)).
 
@@ -35,16 +35,10 @@ Repository milestone numbers differ from `Project.md` §16 (see [ADR-002](decisi
 | M3: simulation-only risk engine | 5 | Complete |
 | M4: identity, tenancy, RBAC | 2 | Complete. Hardened 2026-12-17: auth enforced by default, CSRF guards, dashboard sign-in. |
 | M5A: Telegram connection and channel discovery | 4 (connection and source picker only) | **✅ Closed 2026-12-17.** The real-account test passed. See [milestone-5a-status.md](milestone-5a-status.md). |
-| M5B: Telegram message ingestion | 4 | **Entry gates met on 2026-12-17** (terms signed off, ADR-003 accepted, retention approved, D1 fixed). **Implementation not started; awaiting the owner's go-ahead.** |
+| M5B: Telegram message ingestion | 4 | **✅ Closed 2026-12-21, with the live edit and delete checks still to be confirmed** (see the close-out report). It provides a listen-only worker, bounded catch-up, deletion handling and 90-day retention, plus live status in `/health` and the dashboard. The owner's live test passed. See [milestone-5b-closeout-report.md](milestone-5b-closeout-report.md). |
 
 ## Next milestone
 
-**Not selected.** The owner chooses the next milestone.
-
-If the owner chooses **Milestone 5B (allowlisted message ingestion)**, its entry gate is:
-1. ~~M5A closed.~~ ✅ Done 2026-12-17. The open owner decisions in `milestone-5a-status.md` §3 should still be answered.
-2. A formal re-review of the current Telegram API terms for passive reading of allowlisted channels, recorded in `compliance.md`.
-3. An ADR for the ingestion worker boundary (separate process; see ADR-002 consequences).
-4. ~~A fix for audit finding D1: Postgres `ingest()` must be workspace-scoped.~~ ✅ Done 2026-12-17.
+**Not selected.** The owner chooses the next milestone. Open owner decisions carried over from 5A/5B are listed in [milestone-5b-closeout-report.md](milestone-5b-closeout-report.md#still-open-owner-decisions-carried-over-not-started).
 
 Out of scope regardless: live MT5 execution, broker credentials, order placement, AI processing of Telegram data, and unauthorized scraping.

@@ -1,6 +1,6 @@
 # Milestone 5B: close-out report (2026-12-21)
 
-**Status: complete.** The owner's live test (step 6) passed all 7 checks on 2026-12-21. This rests on the owner's report and dashboard screenshots. A read-only database check is offered but has not been run yet (see "Database corroboration").
+**Status: complete, with two live checks still unconfirmed.** The owner reported all 7 checks of the live test (step 6) as passing on 2026-12-21. A read-only database check on 2026-12-21 confirmed most of them, but found **no trace of the edit and delete checks**; see "Database corroboration".
 
 ## Step 6 live test (owner-run, real account)
 Guide: [milestone-5b-step6-live-test-guide.md](milestone-5b-step6-live-test-guide.md)
@@ -21,6 +21,21 @@ Guide: [milestone-5b-step6-live-test-guide.md](milestone-5b-step6-live-test-guid
 * Entry type shown as UNKNOWN, with the existing warning "Entry price is present, but wording does not establish MARKET, LIMIT, or STOP". This is the parser's existing, expected behaviour for "SELL X @ price" wording.
 
 **This confirms the open point from step 3b:** missed channel messages were recovered after downtime, consistent with Telegram including them in the account difference.
+
+## Database corroboration (read-only, counts only, 2026-12-21)
+Method: read-only transactions on `buckslink`, reporting counts only. Parser results were counted by running BucksLink's own deterministic parser in a local script that printed counts only, with no message text.
+
+| Check | Database evidence | Verdict |
+|---|---|---|
+| Listening, new messages | 9 messages received on 2026-12-21, all in **one** allowlisted chat; 2 new signals (OBSERVED) | Confirmed |
+| Worker state saved | Connection `CONNECTED`, a saved update position, and channel `pts` for that chat | Confirmed |
+| Crash detection | `ingest_status` = RUNNING with the last heartbeat at 17:15, matching the NO HEARTBEAT screenshot after a hard kill | Confirmed |
+| **Edit** | 0 messages with `edited_at` from 2026-12-21; 9 revisions = 9 originals | **Not confirmed** |
+| **Delete** | 0 messages with `deleted_at_source`; no signal in `SOURCE_DELETED` | **Not confirmed** |
+| Recovery after downtime | No gap records. Recovered messages cannot be told apart from live ones in the database | Not contradicted; not provable from the data |
+| Non-allowlisted chats ignored | Messages exist for one chat only | Consistent |
+
+**Likely explanation, to be confirmed by the owner:** messages arrived from one chat only, so the edit and delete were probably done in a chat that was not allowlisted, or in a chat whose messages the account cannot edit. A separate code fault is also possible. **The edit and delete checks should be re-run in a test channel the owner owns and has allowlisted.** Deletion handling is a retention-policy commitment, so it should be proven live.
 
 ## Defects found in the live test, fixed the same day
 1. **Wrong chat label on live messages.**
