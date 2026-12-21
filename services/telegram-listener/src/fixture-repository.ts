@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { SignalRevisionRecord, StoredSignal } from '../../../packages/contracts/src/signal.js';
+import { DEFAULT_ENTRY_STYLE, type EntryStyle, type SignalRevisionRecord, type StoredSignal } from '../../../packages/contracts/src/signal.js';
 import type { SourceInput, TelegramMessageEvent } from '../../../packages/contracts/src/telegram.js';
 import type { AuthSession, UserSummary, Workspace, WorkspaceMember, WorkspaceRole } from '../../../packages/contracts/src/auth.js';
 import type { DiscoveredChannel, TelegramConnectionStatus } from '../../../packages/contracts/src/telegram-discovery.js';
@@ -127,7 +127,7 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
     const now = new Date().toISOString();
     const saved: StoredSource = existing
       ? { ...existing, workspaceId, displayTitle: source.displayTitle, enabled: source.enabled, updatedAt: now }
-      : { ...source, id: randomUUID(), workspaceId, createdAt: now, updatedAt: now };
+      : { ...source, id: randomUUID(), workspaceId, entryStyle: DEFAULT_ENTRY_STYLE, createdAt: now, updatedAt: now };
     this.sources.set(key, saved);
     return saved;
   }
@@ -135,6 +135,15 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
   async getSource(telegramChatId: string, workspaceId = DEFAULT_WORKSPACE_ID): Promise<StoredSource | undefined> {
     const key = `${workspaceId}:${telegramChatId}`;
     return this.sources.get(key);
+  }
+
+  async setSourceEntryStyle(workspaceId: string, telegramChatId: string, entryStyle: EntryStyle): Promise<StoredSource | undefined> {
+    const key = `${workspaceId}:${telegramChatId}`;
+    const existing = this.sources.get(key);
+    if (!existing) return undefined;
+    const updated: StoredSource = { ...existing, entryStyle, updatedAt: new Date().toISOString() };
+    this.sources.set(key, updated);
+    return updated;
   }
 
   async listSources(limit = 100, workspaceId = DEFAULT_WORKSPACE_ID): Promise<StoredSource[]> {

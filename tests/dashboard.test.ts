@@ -96,7 +96,13 @@ test('dashboard API contract: message timeline preserves evidence, revisions, an
     assert.equal(first.signal.stopLoss, '4193');
     assert.deepEqual(first.signal.takeProfits, ['4178']);
     assert.equal(first.signal.parsingMethod, 'deterministic-v1');
-    assert.ok(first.signal.warnings.length > 0);
+    // "@ price" without order-type wording is AT_PRICE: the channel's entry style decides (no warning).
+    assert.equal((first.signal.entry as { type: string }).type, 'AT_PRICE');
+    assert.deepEqual(first.signal.warnings, []);
+    const resolution = (first as unknown as { entryResolution?: { orderType: string; style: string; rule: string } }).entryResolution;
+    assert.equal(resolution?.style, 'PRICE_RELATIVE');
+    assert.equal(resolution?.orderType, 'UNRESOLVED', 'no live price feed: rule in words only');
+    assert.match(resolution?.rule ?? '', /SELL LIMIT at 4185/);
     assert.ok(first.signal.evidence.spans.length >= 2);
   });
 });

@@ -678,6 +678,28 @@ if (!testDatabaseUrl) {
     assert.ok(health.every((h) => Object.keys(h).every((k) => ['connectionStatus', 'ingestStatus', 'ingestHeartbeatAt'].includes(k))), 'no IDs or phone numbers');
   });
 
+  test('entry style: stored in telegram_sources.configuration, defaulted, preserved by upsert, workspace-scoped', async () => {
+    const wsId = randomUUID();
+    const otherWs = randomUUID();
+    await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3), ($4, $5, $6)`,
+      [wsId, 'style-ws', 'Style Test Workspace', otherWs, 'style-other', 'Style Other Workspace']);
+    const chat = '-1009900000001';
+    const created = await repository.upsertSource({ telegramChatId: chat, displayTitle: 'Style channel', enabled: true }, wsId);
+    assert.equal(created.entryStyle, 'PRICE_RELATIVE', 'default');
+    await repository.upsertSource({ telegramChatId: chat, displayTitle: 'Other ws same chat', enabled: true }, otherWs);
+
+    const updated = await repository.setSourceEntryStyle(wsId, chat, 'ALWAYS_MARKET');
+    assert.equal(updated?.entryStyle, 'ALWAYS_MARKET');
+    assert.equal(await repository.setSourceEntryStyle(wsId, '-1009900000999', 'ALWAYS_MARKET'), undefined, 'unknown source');
+
+    await repository.upsertSource({ telegramChatId: chat, displayTitle: 'Style channel renamed', enabled: true }, wsId);
+    const mine = (await repository.listSources(10, wsId)).find((s) => s.telegramChatId === chat);
+    assert.deepEqual([mine?.displayTitle, mine?.entryStyle], ['Style channel renamed', 'ALWAYS_MARKET'], 'upsert keeps the style');
+    assert.equal((await repository.getSource(chat, otherWs))?.entryStyle, 'PRICE_RELATIVE', 'the other workspace is unaffected');
+    const raw = await admin.query(`SELECT configuration FROM "${schema}".telegram_sources WHERE workspace_id = $1`, [wsId]);
+    assert.deepEqual(raw.rows[0].configuration, { entryStyle: 'ALWAYS_MARKET' });
+  });
+
   test('5B step 4: deletion purges immediately (SOURCE_DELETED) and 90-day retention deletes or tombstones', async () => {
     const wsId = randomUUID();
     await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`, [wsId, 'retention-ws', 'Retention Test Workspace']);

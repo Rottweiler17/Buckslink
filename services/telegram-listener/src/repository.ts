@@ -1,5 +1,5 @@
 import type { SourceInput, TelegramMessageEvent } from '../../../packages/contracts/src/telegram.js';
-import type { SignalRevisionRecord, StoredSignal } from '../../../packages/contracts/src/signal.js';
+import type { EntryStyle, SignalRevisionRecord, StoredSignal } from '../../../packages/contracts/src/signal.js';
 import type { AuthSession, UserSummary, Workspace, WorkspaceRole } from '../../../packages/contracts/src/auth.js';
 import type { DiscoveredChannel, TelegramConnectionStatus } from '../../../packages/contracts/src/telegram-discovery.js';
 import type { IngestionChatStatus, IngestionGap } from '../../../packages/contracts/src/telegram-ingestion.js';
@@ -8,6 +8,8 @@ export const DEFAULT_WORKSPACE_ID = '00000000-0000-0000-0000-000000000001';
 
 export interface StoredSource extends SourceInput {
   id: string;
+  /** How AT_PRICE entries from this chat are read (telegram_sources.configuration.entryStyle). */
+  entryStyle: EntryStyle;
   workspaceId?: string;
   createdAt: string;
   updatedAt: string;
@@ -115,6 +117,8 @@ export interface ObservatoryRepository {
   upsertSource(source: SourceInput, workspaceId?: string): Promise<StoredSource>;
   getSource?(telegramChatId: string, workspaceId?: string): Promise<StoredSource | undefined>;
   listSources?(limit?: number, workspaceId?: string): Promise<StoredSource[]>;
+  /** Sets one chat's entry style. Returns undefined if the workspace has no such source. */
+  setSourceEntryStyle?(workspaceId: string, telegramChatId: string, entryStyle: EntryStyle): Promise<StoredSource | undefined>;
   ingest(event: TelegramMessageEvent, workspaceId?: string): Promise<IngestedMessage | undefined>;
   listMessages(limit: number, workspaceId?: string): Promise<StoredMessage[]>;
   listSignals(limit?: number, workspaceId?: string): Promise<StoredSignal[]>;

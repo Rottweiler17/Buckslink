@@ -1,6 +1,6 @@
 # Milestone 5B: close-out report (2026-12-21)
 
-**Status: complete, with two live checks still unconfirmed.** The owner reported all 7 checks of the live test (step 6) as passing on 2026-12-21. A read-only database check on 2026-12-21 confirmed most of them, but found **no trace of the edit and delete checks**; see "Database corroboration".
+**Status: complete.** The owner reported all 7 checks of the live test (step 6) as passing on 2026-12-21. A read-only database check confirmed them, after the owner re-ran the edit and delete checks in their own allowlisted test channel the same evening; see "Database corroboration".
 
 ## Step 6 live test (owner-run, real account)
 Guide: [milestone-5b-step6-live-test-guide.md](milestone-5b-step6-live-test-guide.md)
@@ -30,12 +30,12 @@ Method: read-only transactions on `buckslink`, reporting counts only. Parser res
 | Listening, new messages | 9 messages received on 2026-12-21, all in **one** allowlisted chat; 2 new signals (OBSERVED) | Confirmed |
 | Worker state saved | Connection `CONNECTED`, a saved update position, and channel `pts` for that chat | Confirmed |
 | Crash detection | `ingest_status` = RUNNING with the last heartbeat at 17:15, matching the NO HEARTBEAT screenshot after a hard kill | Confirmed |
-| **Edit** | 0 messages with `edited_at` from 2026-12-21; 9 revisions = 9 originals | **Not confirmed** |
-| **Delete** | 0 messages with `deleted_at_source`; no signal in `SOURCE_DELETED` | **Not confirmed** |
+| **Edit** | First check: 0 edited messages. Re-run (18:34): 2 messages with `edited_at` in the owner's test channel | **Confirmed on re-run** |
+| **Delete** | First check: none. Re-run: 2 messages with `deleted_at_source` and content purged, 4 revisions purged, 2 signals in `SOURCE_DELETED` | **Confirmed on re-run** |
 | Recovery after downtime | No gap records. Recovered messages cannot be told apart from live ones in the database | Not contradicted; not provable from the data |
 | Non-allowlisted chats ignored | Messages exist for one chat only | Consistent |
 
-**Likely explanation, to be confirmed by the owner:** messages arrived from one chat only, so the edit and delete were probably done in a chat that was not allowlisted, or in a chat whose messages the account cannot edit. A separate code fault is also possible. **The edit and delete checks should be re-run in a test channel the owner owns and has allowlisted.** Deletion handling is a retention-policy commitment, so it should be proven live.
+**Correction:** the first check wrongly attributed the 9 messages to a real signal channel; they were in the owner's own **Buckslink** test channel. The edit and delete checks were re-run there and confirmed. Messages are also flowing from one real signal channel (2 so far), as expected.
 
 ## Defects found in the live test, fixed the same day
 1. **Wrong chat label on live messages.**

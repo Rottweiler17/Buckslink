@@ -9,7 +9,7 @@ interface PriceRange {
 }
 
 interface EntrySpecification {
-  type: 'MARKET' | 'LIMIT' | 'STOP' | 'RANGE' | 'UNKNOWN';
+  type: 'MARKET' | 'LIMIT' | 'STOP' | 'RANGE' | 'AT_PRICE' | 'UNKNOWN';
   price?: string;
   range?: PriceRange;
 }
@@ -55,6 +55,30 @@ interface SignalRevisionRecord {
   createdAt: string;
 }
 
+// Per-channel entry rule (owner decision 2026-12-21); mirrors EntryResolution in packages/contracts.
+type EntryStyle = 'PRICE_RELATIVE' | 'ALWAYS_MARKET';
+
+interface EntryResolution {
+  style: EntryStyle;
+  orderType: 'MARKET' | 'LIMIT' | 'STOP' | 'RANGE' | 'UNRESOLVED';
+  price?: string;
+  explicit: boolean;
+  rule: string;
+}
+
+const ENTRY_STYLE_LABEL: Record<EntryStyle, { label: string; help: string }> = {
+  PRICE_RELATIVE: { label: 'Price-relative', help: 'SELL above / BUY below the current price → limit at the entry; otherwise market.' },
+  ALWAYS_MARKET: { label: 'Always market', help: 'Enter at market whenever a signal arrives; the stated price is informational.' },
+};
+
+function entryLabel(entry: EntrySpecification | undefined): string {
+  if (!entry) return 'UNKNOWN';
+  if (entry.range) return `RANGE ${entry.range.min} - ${entry.range.max}`;
+  // Signals stored before 2026-12-21 have UNKNOWN with a price: the same meaning as AT_PRICE.
+  const type = entry.type === 'AT_PRICE' || (entry.type === 'UNKNOWN' && entry.price) ? 'AT PRICE' : entry.type;
+  return entry.price ? `${type}: ${entry.price}` : type;
+}
+
 interface RiskEvaluationDisplay {
   decision: 'ACCEPTED' | 'REJECTED' | 'FLAGGED_FOR_REVIEW';
   hypotheticalPositionSizeLots: number;
@@ -66,6 +90,7 @@ interface RiskEvaluationDisplay {
   riskPercentageOfBalance: number;
   rejectionReasons: string[];
   warnings: string[];
+  entryResolution?: EntryResolution;
 }
 
 interface StoredSignal {
@@ -85,6 +110,7 @@ interface StoredSignal {
   updatedAt: string;
   relatedMessageIds: string[];
   revisions?: SignalRevisionRecord[];
+  entryResolution?: EntryResolution;
 }
 
 interface StoredMessage {
@@ -106,6 +132,7 @@ interface StoredMessage {
   sourceTelegramChatId?: string;
   sourceTitle?: string;
   signal: SignalObservation;
+  entryResolution?: EntryResolution;
 }
 
 interface HealthResponse {
@@ -161,6 +188,7 @@ interface SourceRecord {
   telegramChatId: string;
   displayTitle: string;
   enabled: boolean;
+  entryStyle?: EntryStyle;
   updatedAt?: string;
 }
 
@@ -279,6 +307,9 @@ export default function ObservatoryDashboard() {
   const [knownSources, setKnownSources] = useState<SourceRecord[]>(DEFAULT_SOURCES);
   const [simulationResults, setSimulationResults] = useState<Record<string, RiskEvaluationDisplay>>({});
   const [simulatingId, setSimulatingId] = useState<string | null>(null);
+  /** Simulation only: the current price typed in per signal (BucksLink has no live price feed). */
+  const [simPrices, setSimPrices] = useState<Record<string, string>>({});
+  const [styleSaving, setStyleSaving] = useState<string | null>(null);
 
   const handleSimulateRisk = async (sig: StoredSignal) => {
     if (!sig.instrument || !sig.direction) return;
@@ -312,7 +343,9 @@ export default function ObservatoryDashboard() {
           marketContext: {
             currentSpreadPips: 1.5,
             estimatedSlippagePips: 0.2,
+            ...(Number(simPrices[sig.id]) > 0 ? { currentMarketPrice: Number(simPrices[sig.id]) } : {}),
           },
+          ...(sig.entryResolution?.style ? { entryStyle: sig.entryResolution.style } : {}),
         }),
       });
       const data = await res.json();
@@ -430,6 +463,30 @@ export default function ObservatoryDashboard() {
     return () => clearInterval(interval);
   }, [autoRefresh, fetchData, authStatus]);
 
+  // Per-channel entry style (ADMIN). Interpretation only: nothing places orders.
+  const handleEntryStyleChange = async (telegramChatId: string, entryStyle: EntryStyle) => {
+    setSourceFeedback(null);
+    setStyleSaving(telegramChatId);
+    try {
+      const response = await apiFetch('/api/sources/entry-style', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ telegramChatId, entryStyle }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || 'Failed to save the entry style.');
+      }
+      setKnownSources((prev) => prev.map((s) => (s.telegramChatId === telegramChatId ? { ...s, entryStyle } : s)));
+      setSourceFeedback({ message: `Entry style saved: ${ENTRY_STYLE_LABEL[entryStyle].label}.`, isError: false });
+      fetchData(true);
+    } catch (err: unknown) {
+      setSourceFeedback({ message: err instanceof Error ? err.message : 'Storage or network failure.', isError: true });
+    } finally {
+      setStyleSaving(null);
+    }
+  };
+
   // Handle Source Allowlist Form Submission (PUT /api/sources)
   const handleSourceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -471,6 +528,7 @@ export default function ObservatoryDashboard() {
             telegramChatId: trimmedChatId,
             displayTitle: trimmedTitle,
             enabled: sourceEnabled,
+            entryStyle: prev.find((s) => s.telegramChatId === trimmedChatId)?.entryStyle,
             updatedAt: new Date().toISOString(),
           },
           ...filtered,
@@ -679,7 +737,7 @@ export default function ObservatoryDashboard() {
       // Direction filter
       if (directionFilter === 'BUY' && m.signal?.direction !== 'BUY') return false;
       if (directionFilter === 'SELL' && m.signal?.direction !== 'SELL') return false;
-      if (directionFilter === 'WARNINGS' && (!m.signal?.warnings || m.signal.warnings.length === 0)) return false;
+      if (directionFilter === 'WARNINGS' && !(m.signal?.classification === 'AMBIGUOUS' || (m.signal?.direction && (m.signal.warnings?.length ?? 0) > 0))) return false;
 
       // Search query
       if (searchQuery.trim()) {
@@ -697,22 +755,25 @@ export default function ObservatoryDashboard() {
   // Truthful metrics
   const telemetry = useMemo(() => {
     let observedCount = 0;
-    let warningsCount = 0;
+    let attentionCount = 0;
     let ambiguousCount = 0;
 
     for (const msg of messages) {
       if (msg.signal?.classification === 'OBSERVED') observedCount++;
       if (msg.signal?.classification === 'AMBIGUOUS') ambiguousCount++;
-      if (msg.signal?.warnings && msg.signal.warnings.length > 0) warningsCount++;
+      // Only entry signals count as needing attention; ordinary chat posts and follow-up updates
+      // relying on context are not defects (signal-accuracy step 1 findings).
+      if (msg.signal?.classification === 'AMBIGUOUS' || (msg.signal?.direction && (msg.signal.warnings?.length ?? 0) > 0)) attentionCount++;
     }
 
     return {
       total: messages.length,
       observed: observedCount,
-      warnings: warningsCount,
+      signals: signals.length,
+      warnings: attentionCount,
       ambiguous: ambiguousCount,
     };
-  }, [messages]);
+  }, [messages, signals]);
 
   const formatTimestamp = (iso?: string) => {
     if (!iso) return 'Unavailable';
@@ -897,21 +958,21 @@ export default function ObservatoryDashboard() {
         {/* Telemetry Counter Cards (Parity with Auto-Trade Check) */}
         <section className="telemetry-row" aria-label="Signal Telemetry Metrics">
           <div className="telemetry-box">
-            <span className="telemetry-box-title">Total Signals Ingested</span>
+            <span className="telemetry-box-title">Messages Received</span>
             <span className="telemetry-box-value">{telemetry.total}</span>
             <span className="telemetry-box-sub">{health?.mode === 'postgres' ? 'From your allowlisted Telegram chats' : 'From allowlisted synthetic sources'}</span>
           </div>
 
           <div className="telemetry-box">
-            <span className="telemetry-box-title">Classified Observations</span>
-            <span className="telemetry-box-value" style={{ color: '#38bdf8' }}>{telemetry.observed}</span>
-            <span className="telemetry-box-sub">Deterministic parse successful</span>
+            <span className="telemetry-box-title">Structured Signals</span>
+            <span className="telemetry-box-value" style={{ color: '#38bdf8' }}>{telemetry.signals}</span>
+            <span className="telemetry-box-sub">Entry signals tracked with their updates</span>
           </div>
 
           <div className="telemetry-box">
-            <span className="telemetry-box-title">With Warnings / Incomplete</span>
+            <span className="telemetry-box-title">Signals Needing Attention</span>
             <span className="telemetry-box-value" style={{ color: '#fbbf24' }}>{telemetry.warnings}</span>
-            <span className="telemetry-box-sub">Missing SL/TP or ambiguous entry</span>
+            <span className="telemetry-box-sub">Missing SL/TP, conflicting values or ambiguous</span>
           </div>
 
           <div className="telemetry-box">
@@ -1043,12 +1104,13 @@ export default function ObservatoryDashboard() {
                         <div className="target-item">
                           <span className="target-label">Entry Specification</span>
                           <span className="target-value">
-                            {sig.entrySpecification?.range
-                              ? `RANGE ${sig.entrySpecification.range.min} - ${sig.entrySpecification.range.max}`
-                              : sig.entrySpecification?.price
-                              ? `${sig.entrySpecification.type}: ${sig.entrySpecification.price}`
-                              : sig.entrySpecification?.type || 'UNKNOWN'}
+                            {entryLabel(sig.entrySpecification)}
                           </span>
+                          {sig.entryResolution && !sig.entryResolution.explicit && (
+                            <span className="entry-rule" title={ENTRY_STYLE_LABEL[sig.entryResolution.style].help}>
+                              {ENTRY_STYLE_LABEL[sig.entryResolution.style].label}: {sig.entryResolution.rule}
+                            </span>
+                          )}
                         </div>
 
                         <div className="target-item">
@@ -1093,6 +1155,16 @@ export default function ObservatoryDashboard() {
                           <span style={{ fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)' }}>
                             Hypothetical Risk Simulation (Milestone 3)
                           </span>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            className="form-input sim-price-input"
+                            placeholder="Current price (optional)"
+                            aria-label="Current market price for this simulation"
+                            value={simPrices[sig.id] ?? ''}
+                            onChange={(e) => setSimPrices((prev) => ({ ...prev, [sig.id]: e.target.value }))}
+                          />
                           <button
                             type="button"
                             className="btn-refresh"
@@ -1149,6 +1221,14 @@ export default function ObservatoryDashboard() {
                               </span>
                             </div>
 
+                            {simulationResults[sig.id].entryResolution && (
+                              <div style={{ color: 'var(--text-secondary)', fontSize: '11px', marginTop: '4px' }}>
+                                <strong>Entry:</strong>{' '}
+                                {simulationResults[sig.id].entryResolution!.orderType === 'UNRESOLVED'
+                                  ? `Not resolved. ${simulationResults[sig.id].entryResolution!.rule} Sized at the stated price.`
+                                  : simulationResults[sig.id].entryResolution!.rule}
+                              </div>
+                            )}
                             {simulationResults[sig.id].rejectionReasons?.length > 0 && (
                               <div style={{ color: '#ef4444', fontSize: '11px', marginTop: '4px' }}>
                                 <strong>Rejection Reason:</strong> {simulationResults[sig.id].rejectionReasons.join('; ')}
@@ -1385,8 +1465,11 @@ export default function ObservatoryDashboard() {
                               <span>
                                 {signal.entry.price}{' '}
                                 <small style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
-                                  ({signal.entry.type})
+                                  ({signal.entry.type === 'AT_PRICE' ? 'AT PRICE' : signal.entry.type})
                                 </small>
+                                {msg.entryResolution && !msg.entryResolution.explicit && (
+                                  <span className="entry-rule">{msg.entryResolution.rule}</span>
+                                )}
                               </span>
                             ) : signal?.entry?.type && signal.entry.type !== 'UNKNOWN' ? (
                               <span>{signal.entry.type}</span>
@@ -1571,6 +1654,7 @@ export default function ObservatoryDashboard() {
                     <th>Chat ID</th>
                     <th>Display Title</th>
                     <th>Ingestion Status</th>
+                    <th>Entry Style</th>
                     <th>Safety Policy</th>
                   </tr>
                 </thead>
@@ -1585,6 +1669,21 @@ export default function ObservatoryDashboard() {
                         ) : (
                           <span className="badge badge-disconnected">Disabled</span>
                         )}
+                      </td>
+                      <td>
+                        <select
+                          className="form-input entry-style-select"
+                          aria-label={`Entry style for ${s.displayTitle}`}
+                          value={s.entryStyle ?? 'PRICE_RELATIVE'}
+                          disabled={identity?.role !== 'ADMIN' || styleSaving === s.telegramChatId}
+                          title={ENTRY_STYLE_LABEL[s.entryStyle ?? 'PRICE_RELATIVE'].help}
+                          onChange={(e) => void handleEntryStyleChange(s.telegramChatId, e.target.value as EntryStyle)}
+                        >
+                          {(Object.keys(ENTRY_STYLE_LABEL) as EntryStyle[]).map((style) => (
+                            <option key={style} value={style}>{ENTRY_STYLE_LABEL[style].label}</option>
+                          ))}
+                        </select>
+                        <div className="entry-style-help">{ENTRY_STYLE_LABEL[s.entryStyle ?? 'PRICE_RELATIVE'].help}</div>
                       </td>
                       <td style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
                         {s.enabled ? 'Events ingested & parsed' : 'All incoming messages dropped'}

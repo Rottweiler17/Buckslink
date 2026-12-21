@@ -1,0 +1,6 @@
+import { NextRequest } from 'next/server';
+import { proxyToApi } from '../../../../lib/api-proxy';
+
+export async function PUT(request: NextRequest) {
+  return proxyToApi(request, '/api/sources/entry-style', { forwardBody: true });
+}

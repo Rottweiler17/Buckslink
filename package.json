@@ -11,7 +11,7 @@
     "build": "npm run build --workspaces --if-present",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
-    "test": "tsx --test tests/parser.test.ts tests/context-resolver.test.ts tests/ingestion.test.ts tests/config.test.ts tests/api.test.ts tests/dashboard.test.ts tests/repository-consistency.test.ts tests/risk-engine.test.ts tests/auth-rbac.test.ts tests/telegram-discovery.test.ts tests/security-hardening.test.ts tests/telegram-login-flow.test.ts tests/telegram-5a-defects.test.ts tests/hardening-s4-s5-s6.test.ts tests/ingest-normalizer.test.ts tests/ingest-worker.test.ts tests/ingest-catchup.test.ts tests/ingestion-status.test.ts tests/retention-deletion.test.ts",
+    "test": "tsx --test tests/parser.test.ts tests/context-resolver.test.ts tests/ingestion.test.ts tests/config.test.ts tests/api.test.ts tests/dashboard.test.ts tests/repository-consistency.test.ts tests/risk-engine.test.ts tests/auth-rbac.test.ts tests/telegram-discovery.test.ts tests/security-hardening.test.ts tests/telegram-login-flow.test.ts tests/telegram-5a-defects.test.ts tests/hardening-s4-s5-s6.test.ts tests/ingest-normalizer.test.ts tests/ingest-worker.test.ts tests/ingest-catchup.test.ts tests/ingestion-status.test.ts tests/entry-resolver.test.ts tests/entry-style-api.test.ts tests/retention-deletion.test.ts",
     "test:integration": "tsx --test tests/integration/postgres-repository.test.ts",
     "dev:api": "tsx services/api/src/server.ts",
     "dev:listener": "tsx services/telegram-listener/src/worker.ts",

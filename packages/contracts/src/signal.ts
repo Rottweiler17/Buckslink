@@ -1,5 +1,30 @@
 export type Direction = 'BUY' | 'SELL';
-export type EntryType = 'MARKET' | 'LIMIT' | 'STOP' | 'RANGE' | 'UNKNOWN';
+/**
+ * AT_PRICE: the message states a price but no MARKET/LIMIT/STOP wording (e.g. "SELL AUDJPY @ 104.440").
+ * The order type is decided by the channel's entry style (entry-resolver.ts), not by the parser.
+ */
+export type EntryType = 'MARKET' | 'LIMIT' | 'STOP' | 'RANGE' | 'AT_PRICE' | 'UNKNOWN';
+
+/**
+ * Per-channel interpretation of AT_PRICE entries (owner decision, 2026-12-21).
+ * PRICE_RELATIVE: SELL above / BUY below the current price -> LIMIT at the entry, otherwise MARKET.
+ * ALWAYS_MARKET: the channel means "enter now"; the stated price is informational.
+ */
+export type EntryStyle = 'PRICE_RELATIVE' | 'ALWAYS_MARKET';
+export const ENTRY_STYLES: readonly EntryStyle[] = ['PRICE_RELATIVE', 'ALWAYS_MARKET'];
+export const DEFAULT_ENTRY_STYLE: EntryStyle = 'PRICE_RELATIVE';
+
+/** How an entry becomes an order type. UNRESOLVED: the rule needs a current price that is not available. */
+export interface EntryResolution {
+  style: EntryStyle;
+  orderType: 'MARKET' | 'LIMIT' | 'STOP' | 'RANGE' | 'UNRESOLVED';
+  /** Order price for LIMIT/STOP (the entry), or the current price used for MARKET when known. */
+  price?: string;
+  /** True when the message's own wording set the type, so the channel style did not apply. */
+  explicit: boolean;
+  /** Plain-language explanation for the dashboard. */
+  rule: string;
+}
 export type SignalClassification = 'OBSERVED' | 'UNCLASSIFIED' | 'AMBIGUOUS';
 export type SignalLifecycleStatus =
   | 'OBSERVED'

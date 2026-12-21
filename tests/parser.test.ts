@@ -2,15 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSignal } from '../services/signal-engine/src/parser.js';
 
-test('parses a supported signal without inventing entry type', () => {
+test('a price without order-type wording is AT_PRICE (decided by the channel entry style), not a warning', () => {
   const result = parseSignal('SELL XAUUSD @ 4185\nSL 4193\nTP1 4178\nTP2 4170', '1');
   assert.equal(result.classification, 'OBSERVED');
   assert.equal(result.instrument, 'XAUUSD');
   assert.equal(result.direction, 'SELL');
-  assert.equal(result.entry.type, 'UNKNOWN');
+  assert.equal(result.entry.type, 'AT_PRICE');
   assert.equal(result.entry.price, '4185');
   assert.deepEqual(result.takeProfits, ['4178', '4170']);
-  assert.ok(result.warnings.some((w) => w.includes('MARKET, LIMIT, or STOP')));
+  assert.deepEqual(result.warnings, []);
 });
 
 test('parses explicitly declared pending type', () => {

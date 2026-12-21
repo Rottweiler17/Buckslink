@@ -1576,3 +1576,34 @@ body {
   border: 1px solid var(--border-accent);
   color: var(--color-warning, #fbbf24);
 }
+
+/* ---------- Per-channel entry rule (signal accuracy step 2) ---------- */
+.entry-rule {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-weight: 500;
+}
+
+.entry-style-select {
+  padding: 4px 8px;
+  font-size: 12px;
+  min-width: 150px;
+}
+
+.entry-style-help {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  max-width: 260px;
+}
+
+.sim-price-input {
+  width: 170px;
+  padding: 3px 8px;
+  font-size: 11px;
+}
+

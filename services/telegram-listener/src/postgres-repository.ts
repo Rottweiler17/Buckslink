@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
+import { DEFAULT_ENTRY_STYLE } from '../../../packages/contracts/src/signal.js';
 import type {
   EntrySpecification,
+  EntryStyle,
   SignalActionType,
   SignalLifecycleStatus,
   SignalObservation,
@@ -29,7 +31,7 @@ import {
   type UpsertConnectionInput,
 } from './repository.js';
 
-type DbSource = { id: string; workspace_id?: string; telegram_chat_id: string; display_title: string; enabled: boolean; created_at: Date; updated_at: Date };
+type DbSource = { id: string; workspace_id?: string; telegram_chat_id: string; display_title: string; enabled: boolean; entry_style?: string | null; created_at: Date; updated_at: Date };
 type DbMessage = { id: string; source_id: string; telegram_message_id: string; reply_to_telegram_message_id: string | null; content: string | null; message_at: Date; edited_at: Date | null; media_metadata: StoredMessage['media'] | null; raw_event_metadata: StoredMessage['metadata']; received_at: Date; deleted_at_source?: Date | null; content_purged_at?: Date | null; source_telegram_chat_id?: string; source_title?: string };
 
 type DbSignalRow = {
@@ -70,6 +72,7 @@ const sourceFromRow = (row: DbSource): StoredSource => ({
   telegramChatId: row.telegram_chat_id,
   displayTitle: row.display_title,
   enabled: row.enabled,
+  entryStyle: row.entry_style === 'ALWAYS_MARKET' ? 'ALWAYS_MARKET' : DEFAULT_ENTRY_STYLE,
   createdAt: iso(row.created_at),
   updatedAt: iso(row.updated_at),
 });
@@ -141,7 +144,7 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
       `INSERT INTO ${this.tables.sources} (id, workspace_id, telegram_chat_id, display_title, enabled)
        VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (workspace_id, telegram_chat_id) DO UPDATE SET display_title = EXCLUDED.display_title, enabled = EXCLUDED.enabled, updated_at = now()
-       RETURNING id, workspace_id, telegram_chat_id, display_title, enabled, created_at, updated_at`,
+       RETURNING id, workspace_id, telegram_chat_id, display_title, enabled, configuration->>'entryStyle' AS entry_style, created_at, updated_at`,
       [randomUUID(), workspaceId, source.telegramChatId, source.displayTitle, source.enabled]
     );
     return sourceFromRow(result.rows[0]);
@@ -149,7 +152,7 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
 
   async getSource(telegramChatId: string, workspaceId = DEFAULT_WORKSPACE_ID): Promise<StoredSource | undefined> {
     const res = await this.pool.query<DbSource>(
-      `SELECT id, workspace_id, telegram_chat_id, display_title, enabled, created_at, updated_at
+      `SELECT id, workspace_id, telegram_chat_id, display_title, enabled, configuration->>'entryStyle' AS entry_style, created_at, updated_at
        FROM ${this.tables.sources}
        WHERE workspace_id = $1 AND telegram_chat_id = $2`,
       [workspaceId, telegramChatId]
@@ -157,9 +160,20 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
     return res.rows[0] ? sourceFromRow(res.rows[0]) : undefined;
   }
 
+  async setSourceEntryStyle(workspaceId: string, telegramChatId: string, entryStyle: EntryStyle): Promise<StoredSource | undefined> {
+    const res = await this.pool.query<DbSource>(
+      `UPDATE ${this.tables.sources}
+       SET configuration = jsonb_set(COALESCE(configuration, '{}'::jsonb), '{entryStyle}', to_jsonb($3::text)), updated_at = now()
+       WHERE workspace_id = $1 AND telegram_chat_id = $2
+       RETURNING id, workspace_id, telegram_chat_id, display_title, enabled, configuration->>'entryStyle' AS entry_style, created_at, updated_at`,
+      [workspaceId, telegramChatId, entryStyle]
+    );
+    return res.rows[0] ? sourceFromRow(res.rows[0]) : undefined;
+  }
+
   async listSources(limit = 100, workspaceId = DEFAULT_WORKSPACE_ID): Promise<StoredSource[]> {
     const res = await this.pool.query<DbSource>(
-      `SELECT id, workspace_id, telegram_chat_id, display_title, enabled, created_at, updated_at
+      `SELECT id, workspace_id, telegram_chat_id, display_title, enabled, configuration->>'entryStyle' AS entry_style, created_at, updated_at
        FROM ${this.tables.sources}
        WHERE workspace_id = $1
        ORDER BY created_at DESC

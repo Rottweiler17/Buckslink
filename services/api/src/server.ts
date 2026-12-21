@@ -2,6 +2,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import { ZodError, z } from 'zod';
 import { parseSignal } from '../../signal-engine/src/parser.js';
+import { resolveEntryOrder } from '../../signal-engine/src/entry-resolver.js';
+import { DEFAULT_ENTRY_STYLE, ENTRY_STYLES, type EntryStyle } from '../../../packages/contracts/src/signal.js';
 import { DeterministicRiskEvaluator } from '../../risk-engine/src/risk-evaluator.js';
 import { DEFAULT_INSTRUMENTS } from '../../risk-engine/src/instruments.js';
 import { FixtureObservatoryRepository } from '../../telegram-listener/src/fixture-repository.js';
@@ -49,6 +51,7 @@ const signalQuery = z.object({
   status: z.enum(['OBSERVED', 'ACTIVE', 'MODIFIED', 'CLOSED', 'CANCELLED', 'AMBIGUOUS', 'UNCLASSIFIED', 'SOURCE_DELETED']).optional(),
   instrument: z.string().trim().toUpperCase().optional(),
 });
+const entryStyleInput = z.object({ telegramChatId: z.string().regex(/^-?\d+$/), entryStyle: z.enum(ENTRY_STYLES as [EntryStyle, ...EntryStyle[]]) }).strict();
 const sourceInput = z.object({ telegramChatId: z.string().regex(/^-?\d+$/), displayTitle: z.string().trim().min(1).max(256), enabled: z.boolean() }).strict();
 
 const loginInput = z.object({
@@ -88,7 +91,7 @@ const simulationInput = z.object({
   instrument: z.string().min(1),
   direction: z.enum(['BUY', 'SELL']),
   entrySpecification: z.object({
-    type: z.enum(['MARKET', 'LIMIT', 'STOP', 'RANGE', 'UNKNOWN']),
+    type: z.enum(['MARKET', 'LIMIT', 'STOP', 'RANGE', 'AT_PRICE', 'UNKNOWN']),
     price: z.string().optional(),
     range: z.object({ min: z.string(), max: z.string() }).optional(),
   }),
@@ -121,6 +124,8 @@ const simulationInput = z.object({
     estimatedSlippagePips: z.number().nonnegative().optional(),
     currentMarketPrice: z.number().positive().optional(),
   }),
+  /** Channel entry style for AT_PRICE entries; defaults to PRICE_RELATIVE. */
+  entryStyle: z.enum(ENTRY_STYLES as [EntryStyle, ...EntryStyle[]]).optional(),
 });
 
 const riskEvaluator = new DeterministicRiskEvaluator();
@@ -369,6 +374,11 @@ export function createObservatoryApi(
 
   return createServer(async (request, response) => {
     const origin = request.headers['origin'] as string | undefined;
+    /** sourceId -> entry style for the workspace (owner decision 2026-12-21). */
+    const entryStylesBySource = async (workspaceId: string | undefined): Promise<Map<string, EntryStyle>> => {
+      const sources = (await repository.listSources?.(10_000, workspaceId)) ?? [];
+      return new Map(sources.map((s) => [s.id, s.entryStyle ?? DEFAULT_ENTRY_STYLE]));
+    };
     const aggregateIngestionState = async (): Promise<IngestionState> => {
       if (!repository.listIngestionHealth) return 'not-connected';
       const nowMs = Date.now();
@@ -1211,6 +1221,25 @@ export function createObservatoryApi(
       }
     }
 
+    // Sources Route: per-channel entry style (Admin). Interpretation only; nothing places orders.
+    if (url.pathname === '/api/sources/entry-style' && request.method === 'PUT') {
+      const auth = await authenticateAndAuthorize(request, response, configuration, repository, 'ADMIN');
+      if (!auth.authorized) return;
+      try {
+        const parsed = entryStyleInput.safeParse(await readJsonBody(request));
+        if (!parsed.success) return send(400, { error: 'invalid entry style', code: 'INVALID_ENTRY_STYLE' });
+        if (!repository.setSourceEntryStyle) return send(501, { error: 'entry styles not supported by this storage' });
+        const updated = await repository.setSourceEntryStyle(auth.workspaceId ?? DEFAULT_WORKSPACE_ID, parsed.data.telegramChatId, parsed.data.entryStyle);
+        if (!updated) return send(404, { error: 'source not found', code: 'SOURCE_NOT_FOUND' });
+        return send(200, updated);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'request-body-too-large') return send(413, { error: 'request body too large' });
+        if (error instanceof Error && error.message === 'invalid-json') return send(400, { error: 'invalid entry style', code: 'INVALID_ENTRY_STYLE' });
+        reportStorageFailure(error);
+        return send(503, { error: 'storage unavailable' });
+      }
+    }
+
     // Sources Route: Admin Role Required & Workspace Isolated
     if (url.pathname === '/api/sources' && request.method === 'PUT') {
       const auth = await authenticateAndAuthorize(request, response, configuration, repository, 'ADMIN');
@@ -1237,8 +1266,24 @@ export function createObservatoryApi(
         if (!parsed.success) {
           return send(400, { error: 'invalid simulation request', details: parsed.error.issues });
         }
-        const result = riskEvaluator.evaluate(parsed.data);
-        return send(200, result);
+        const { entryStyle, ...evaluation } = parsed.data;
+        const entryResolution = resolveEntryOrder({
+          direction: evaluation.direction,
+          entry: evaluation.entrySpecification,
+          style: entryStyle,
+          currentPrice: evaluation.marketContext.currentMarketPrice,
+        });
+        if (evaluation.entrySpecification.type === 'AT_PRICE' || (evaluation.entrySpecification.type === 'UNKNOWN' && evaluation.entrySpecification.price)) {
+          // Size the hypothetical position at the price the channel rule implies. Without a current
+          // price the rule cannot be resolved, so the stated price is used and the result says so.
+          const resolvedType = entryResolution.orderType === 'UNRESOLVED' ? 'AT_PRICE' : entryResolution.orderType;
+          evaluation.entrySpecification = {
+            type: resolvedType as typeof evaluation.entrySpecification.type,
+            price: entryResolution.price ?? evaluation.entrySpecification.price,
+          };
+        }
+        const result = riskEvaluator.evaluate(evaluation);
+        return send(200, { ...result, entryResolution });
       } catch (error) {
         if (error instanceof Error && error.message === 'request-body-too-large') return send(413, { error: 'request body too large' });
         if (error instanceof Error && error.message === 'invalid-json') return send(400, { error: 'invalid json in request body' });
@@ -1276,7 +1321,15 @@ export function createObservatoryApi(
       if (!parsed.success) return send(400, { error: 'invalid query parameters' });
       try {
         const messages = await repository.listMessages(parsed.data.limit, auth.workspaceId);
-        return send(200, messages.map((message) => ({ ...message, signal: parseSignal(message.content, message.telegramMessageId) })));
+        const styles = await entryStylesBySource(auth.workspaceId);
+        return send(200, messages.map((message) => {
+          const signal = parseSignal(message.content, message.telegramMessageId);
+          // Rule in words only: there is no live price feed, so nothing is resolved here.
+          const entryResolution = signal.direction
+            ? resolveEntryOrder({ direction: signal.direction, entry: signal.entry, style: styles.get(message.sourceId) })
+            : undefined;
+          return { ...message, signal, ...(entryResolution ? { entryResolution } : {}) };
+        }));
       } catch (error) {
         reportStorageFailure(error);
         return send(503, { error: 'storage unavailable' });
@@ -1297,7 +1350,11 @@ export function createObservatoryApi(
         if (parsed.data.instrument) {
           signals = signals.filter((s) => s.instrument === parsed.data.instrument);
         }
-        return send(200, signals);
+        const styles = await entryStylesBySource(auth.workspaceId);
+        return send(200, signals.map((signal) => ({
+          ...signal,
+          entryResolution: resolveEntryOrder({ direction: signal.direction, entry: signal.entrySpecification, style: styles.get(signal.sourceId) }),
+        })));
       } catch (error) {
         reportStorageFailure(error);
         return send(503, { error: 'storage unavailable' });

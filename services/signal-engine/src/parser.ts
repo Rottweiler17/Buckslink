@@ -151,8 +151,9 @@ export function parseSignal(text: string | undefined, telegramMessageId: string)
       entry = { type: 'RANGE', range: rangeResult.range };
       spans.push(rangeResult.span);
     } else if (rawEntryPrice) {
-      entry = { type: 'UNKNOWN', price: rawEntryPrice };
-      warnings.push('Entry price is present, but wording does not establish MARKET, LIMIT, or STOP.');
+      // Price without order-type wording: the channel's entry style decides MARKET vs LIMIT
+      // (entry-resolver.ts; owner decision 2026-12-21). Not a parsing defect, so no warning.
+      entry = { type: 'AT_PRICE', price: rawEntryPrice };
     } else {
       entry = { type: 'UNKNOWN' };
       warnings.push('Entry price or range is not specified.');
