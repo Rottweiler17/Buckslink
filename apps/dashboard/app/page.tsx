@@ -102,6 +102,9 @@ interface StoredMessage {
   deletedAtSource?: string;
   /** Text erased by deletion or the 90-day retention job. */
   contentPurgedAt?: string;
+  /** The allowlisted chat the message came from. */
+  sourceTelegramChatId?: string;
+  sourceTitle?: string;
   signal: SignalObservation;
 }
 
@@ -385,11 +388,11 @@ export default function ObservatoryDashboard() {
         setKnownSources((prev) => {
           const map = new Map(prev.map((s) => [s.telegramChatId, s]));
           for (const msg of messagesData) {
-            const rawChatId = msg.metadata?.sourceTelegramChatId as string | undefined;
+            const rawChatId = msg.sourceTelegramChatId ?? (msg.metadata?.sourceTelegramChatId as string | undefined);
             if (rawChatId && !map.has(rawChatId)) {
               map.set(rawChatId, {
                 telegramChatId: rawChatId,
-                displayTitle: `Telegram Chat #${rawChatId}`,
+                displayTitle: msg.sourceTitle ?? `Telegram Chat #${rawChatId}`,
                 enabled: true,
               });
             }
@@ -896,7 +899,7 @@ export default function ObservatoryDashboard() {
           <div className="telemetry-box">
             <span className="telemetry-box-title">Total Signals Ingested</span>
             <span className="telemetry-box-value">{telemetry.total}</span>
-            <span className="telemetry-box-sub">From allowlisted synthetic sources</span>
+            <span className="telemetry-box-sub">{health?.mode === 'postgres' ? 'From your allowlisted Telegram chats' : 'From allowlisted synthetic sources'}</span>
           </div>
 
           <div className="telemetry-box">
@@ -1443,7 +1446,10 @@ export default function ObservatoryDashboard() {
                       <div className="raw-message-box">
                         <div className="raw-message-header">
                           <span>
-                            Source Telegram Chat: <strong>#{msg.metadata?.sourceTelegramChatId ?? '10001'}</strong>
+                            Source Telegram Chat:{' '}
+                            <strong>
+                              {msg.sourceTitle ?? 'Unknown chat'} ({msg.sourceTelegramChatId ?? (msg.metadata?.sourceTelegramChatId as string | undefined) ?? 'unknown ID'})
+                            </strong>
                           </span>
                           <span>Telegram Message ID: <strong>#{msg.telegramMessageId}</strong></span>
                         </div>

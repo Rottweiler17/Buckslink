@@ -160,3 +160,13 @@ test('GET /api/telegram/ingestion: without a connected account the state is not-
     assert.deepEqual(body.recentGaps, []);
   }, true);
 });
+
+test('listMessages carries the source chat ID and title, so live messages are labelled with their real chat', async () => {
+  const repository = new FixtureObservatoryRepository();
+  await repository.upsertSource({ telegramChatId: CHANNEL, displayTitle: 'Synthetic channel', enabled: true }, WORKSPACE);
+  await repository.ingest({ kind: 'new', sourceTelegramChatId: CHANNEL, telegramMessageId: '7', text: 'BUY EURUSD @ 1.0800\nSL 1.0750', messageAt: new Date().toISOString(), metadata: { origin: 'telegram' } }, WORKSPACE);
+  const [message] = await repository.listMessages(5, WORKSPACE);
+  assert.equal(message.sourceTelegramChatId, CHANNEL);
+  assert.equal(message.sourceTitle, 'Synthetic channel');
+  assert.equal(message.metadata.sourceTelegramChatId, undefined, 'live messages keep minimal metadata; the label comes from the source');
+});

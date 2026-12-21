@@ -28,6 +28,9 @@ export interface StoredMessage {
   deletedAtSource?: string;
   /** Set when text, caption and metadata were erased (deletion or 90-day retention). */
   contentPurgedAt?: string;
+  /** Source chat of the message (filled by listMessages for display; not stored on the message). */
+  sourceTelegramChatId?: string;
+  sourceTitle?: string;
 }
 export interface StoredRevision { messageId: string; revisionNumber: number; content?: string; editedAt?: string; createdAt: string }
 export interface IngestedMessage {

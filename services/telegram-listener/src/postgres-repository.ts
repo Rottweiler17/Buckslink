@@ -30,7 +30,7 @@ import {
 } from './repository.js';
 
 type DbSource = { id: string; workspace_id?: string; telegram_chat_id: string; display_title: string; enabled: boolean; created_at: Date; updated_at: Date };
-type DbMessage = { id: string; source_id: string; telegram_message_id: string; reply_to_telegram_message_id: string | null; content: string | null; message_at: Date; edited_at: Date | null; media_metadata: StoredMessage['media'] | null; raw_event_metadata: StoredMessage['metadata']; received_at: Date; deleted_at_source?: Date | null; content_purged_at?: Date | null };
+type DbMessage = { id: string; source_id: string; telegram_message_id: string; reply_to_telegram_message_id: string | null; content: string | null; message_at: Date; edited_at: Date | null; media_metadata: StoredMessage['media'] | null; raw_event_metadata: StoredMessage['metadata']; received_at: Date; deleted_at_source?: Date | null; content_purged_at?: Date | null; source_telegram_chat_id?: string; source_title?: string };
 
 type DbSignalRow = {
   id: string;
@@ -86,6 +86,8 @@ const messageFromRow = (row: DbMessage): StoredMessage => ({
   receivedAt: iso(row.received_at),
   ...(row.deleted_at_source ? { deletedAtSource: iso(row.deleted_at_source) } : {}),
   ...(row.content_purged_at ? { contentPurgedAt: iso(row.content_purged_at) } : {}),
+  ...(row.source_telegram_chat_id ? { sourceTelegramChatId: row.source_telegram_chat_id } : {}),
+  ...(row.source_title ? { sourceTitle: row.source_title } : {}),
 });
 
 const signalFromRow = (row: DbSignalRow, revisions?: SignalRevisionRecord[]): StoredSignal => ({
@@ -331,7 +333,7 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
     if (workspaceId) {
       const result = await this.pool.query<DbMessage>(
         `SELECT m.id, m.source_id, m.telegram_message_id, m.reply_to_telegram_message_id, m.content, m.message_at, m.edited_at, m.media_metadata, m.raw_event_metadata, m.received_at,
-                m.deleted_at_source, m.content_purged_at
+                m.deleted_at_source, m.content_purged_at, s.telegram_chat_id AS source_telegram_chat_id, s.display_title AS source_title
          FROM ${this.tables.messages} m
          JOIN ${this.tables.sources} s ON s.id = m.source_id
          WHERE s.workspace_id = $2

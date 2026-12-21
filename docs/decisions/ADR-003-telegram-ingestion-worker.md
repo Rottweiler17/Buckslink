@@ -122,6 +122,10 @@ The worker must **never** call:
 
 **Known operational consideration:** the API (short-lived discovery calls) and the worker (long-lived connection) use the same Telegram authorization concurrently from the same host. MTProto permits this. `AUTH_KEY_DUPLICATED` is treated as fatal if Telegram ever rejects it.
 
+## Live test (2026-12-21, step 6)
+
+The owner ran the live test on their real account, and all checks passed, including recovery after downtime and crash detection. Two display defects found during it (the chat label on live messages, and wording in PostgreSQL mode) were fixed the same day. See [milestone-5b-closeout-report.md](../milestone-5b-closeout-report.md).
+
 ## Implementation status (2026-12-18, step 5: observability)
 
 **Implemented (§7):**
@@ -130,7 +134,7 @@ The worker must **never** call:
 * `GET /api/telegram/ingestion` (VIEWER, workspace-scoped) returns the state, worker status, heartbeat and error code, plus per-chat last received and newest message times (from `telegram_ingest_state`) and the gaps that ended in the last 7 days (at most 20).
 * On the dashboard, the Telegram Listener card shows the live state. A new Message Ingestion panel sits on the Telegram tab.
 
-**Also changed:** the Telegram-API transparency notice (ToS 2.2) said BucksLink "does not read or store your messages", which is no longer true once ingestion is on. It now explains what is stored and for how long. *(Owner to review the wording.)*
+**Also changed:** the Telegram-API transparency notice (ToS 2.2) said BucksLink "does not read or store your messages", which is no longer true once ingestion is on. It now explains what is stored and for how long. **Wording approved by the owner on 2026-12-18.**
 
 ## Implementation status (2026-12-18, step 3b: bounded gap recovery)
 

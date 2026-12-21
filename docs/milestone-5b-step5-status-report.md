@@ -31,12 +31,12 @@ It never includes message text, the phone number or session data. A test asserts
 * The "Telegram Listener" card used to show a hard-coded "NOT CONNECTED". It now shows the live state, a description and the heartbeat age.
 * A new **Message Ingestion** panel on the Telegram tab shows the state, the heartbeat, the error code, a "switched off in settings" hint, a per-chat activity table, and the gaps of the last 7 days with readable reasons.
 
-## Transparency notice corrected (please review)
+## Transparency notice corrected (wording approved by the owner, 2026-12-18)
 The Telegram-tab notice (Telegram API ToS 2.2, added in A1) said BucksLink *"does not read or store your messages"*. That stops being true once ingestion is switched on. It now says:
 * **Messages:** only when ingestion is on, BucksLink stores the text and captions of new messages in chats you allowlist, without sender details or media files. Messages from other chats are discarded unread. Text is kept for 90 days and erased as soon as it is deleted in Telegram.
 * **Not done:** BucksLink does not send anything, join or leave chats, read your chat history, or change your read or online status.
 
-This should be settled before the step 6 live test, since that is when the old statement would become false.
+The owner approved this wording on 2026-12-18, before the step 6 live test (the point at which the old statement would have become false).
 
 ## Files
 **New**

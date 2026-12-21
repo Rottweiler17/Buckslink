@@ -659,6 +659,11 @@ if (!testDatabaseUrl) {
     await repository.recordIngestGap({ sourceId: enabled.id, gapFrom: iso(now - 20 * 86_400_000), gapTo: iso(now - 19 * 86_400_000), reason: 'WORKER_STOPPED' });
     await repository.recordIngestGap({ sourceId: other.id, gapFrom: iso(now - 600_000), gapTo: iso(now), reason: 'WORKER_STOPPED' });
 
+    await repository.ingest({ kind: 'new', sourceTelegramChatId: '-1009800000001', telegramMessageId: '21', text: 'BUY EURUSD @ 1.0800\nSL 1.0750', messageAt: iso(now), metadata: { origin: 'telegram' } }, wsId);
+    const [listed] = await repository.listMessages(5, wsId);
+    assert.equal(listed.sourceTelegramChatId, '-1009800000001', 'messages carry their source chat for display');
+    assert.equal(listed.sourceTitle, 'B status channel');
+
     const overview = await repository.getIngestionOverview(wsId, { gapsSince: new Date(now - 7 * 86_400_000), gapLimit: 20 });
     assert.deepEqual(overview.chats.map((c) => [c.displayTitle, c.enabled]), [['B status channel', true], ['A disabled channel', false]], 'enabled first, then by title');
     assert.equal(overview.chats[0].lastMessageAt, '2026-12-18T10:00:00.000Z');

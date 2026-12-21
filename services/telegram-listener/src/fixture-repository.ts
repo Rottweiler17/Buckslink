@@ -216,7 +216,10 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
   async listMessages(limit: number, workspaceId?: string): Promise<StoredMessage[]> {
     return [...this.messages.values()]
       .filter(({ message }) => !workspaceId || message.workspaceId === workspaceId || !message.workspaceId)
-      .map(({ message }) => message)
+      .map(({ message }) => {
+        const source = [...this.sources.values()].find((s) => s.id === message.sourceId);
+        return source ? { ...message, sourceTelegramChatId: source.telegramChatId, sourceTitle: source.displayTitle } : message;
+      })
       .sort((left, right) => right.messageAt.localeCompare(left.messageAt))
       .slice(0, limit);
   }
