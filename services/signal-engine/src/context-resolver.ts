@@ -7,6 +7,7 @@ import type {
   StoredSignal,
 } from '../../../packages/contracts/src/signal.js';
 import { parseSignal } from './parser.js';
+import { applyTargetChanges } from './update-parser.js';
 
 export interface MessageContextInput {
   sourceId: string;
@@ -211,6 +212,23 @@ export class SignalContextResolver {
       const actionType: SignalActionType = observation.action.type;
       let newStatus: SignalLifecycleStatus = target.lifecycleStatus;
       let newStopLoss = target.stopLoss;
+      const targetChanges = observation.action.parameters?.targets ?? [];
+      const newTakeProfits = targetChanges.length > 0 ? applyTargetChanges(target.takeProfitLevels, targetChanges) : target.takeProfitLevels;
+      const targetsText = targetChanges.length > 0 ? ` Take-profit now ${newTakeProfits.join(', ')}.` : '';
+      if (targetChanges.length > 0) {
+        // The stop to compare with: the one in this message if it also moves the stop.
+        const stop = Number(observation.action.parameters?.price ?? target.stopLoss);
+        const wrongSide = newTakeProfits.some((tp) => tp !== 'OPEN' && (target.direction === 'BUY' ? Number(tp) <= stop : Number(tp) >= stop));
+        if (wrongSide) {
+          const reason = `Conflicting TP modification: the new take-profit is on the wrong side of the stop-loss (${stop}).`;
+          return {
+            action: 'ambiguous',
+            signal: target,
+            observation: { ...observation, classification: 'AMBIGUOUS', ambiguityReasons: [reason], warnings: [...observation.warnings, 'Conflicting TP modification ignored.'] },
+            reason,
+          };
+        }
+      }
       let explanation = `Action ${actionType} applied from message ${message.telegramMessageId}.`;
 
       switch (actionType) {
@@ -231,8 +249,8 @@ export class SignalContextResolver {
           newStatus = 'MODIFIED';
           if (observation.action.parameters?.price) {
             const proposedSl = Number(observation.action.parameters.price);
-            const firstTpNumeric = target.takeProfitLevels.length > 0 && target.takeProfitLevels[0] !== 'OPEN'
-              ? Number(target.takeProfitLevels[0])
+            const firstTpNumeric = newTakeProfits.length > 0 && newTakeProfits[0] !== 'OPEN'
+              ? Number(newTakeProfits[0])
               : undefined;
 
             if (target.direction === 'BUY' && firstTpNumeric !== undefined && proposedSl >= firstTpNumeric) {
@@ -280,6 +298,11 @@ export class SignalContextResolver {
           }
           break;
         }
+        case 'MODIFY_TP': {
+          newStatus = 'MODIFIED';
+          explanation = 'Take-profit modified.';
+          break;
+        }
         case 'PARTIAL_CLOSE': {
           newStatus = 'MODIFIED';
           const pct = observation.action.parameters?.percentage ?? 50;
@@ -310,6 +333,7 @@ export class SignalContextResolver {
       const updatedSignal: StoredSignal = {
         ...target,
         stopLoss: newStopLoss,
+        takeProfitLevels: newTakeProfits,
         lifecycleStatus: newStatus,
         version: updatedVersion,
         lastActionType: actionType,
@@ -329,7 +353,7 @@ export class SignalContextResolver {
           warnings: observation.warnings,
           ambiguityReasons: observation.ambiguityReasons,
         },
-        explanation,
+        explanation: explanation + targetsText,
         createdAt: message.messageAt ?? new Date().toISOString(),
       };
 

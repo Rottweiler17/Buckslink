@@ -676,7 +676,8 @@ export function createObservatoryApi(
     // Auth Route: Current User Context
     if (url.pathname === '/api/auth/me' && request.method === 'GET') {
       const auth = await authenticateAndAuthorize(request, response, configuration, repository);
-      if (!auth.authorized || !auth.userId || !auth.workspaceId) return;
+      if (!auth.authorized) return;
+      if (!auth.userId || !auth.workspaceId) return send(404, { error: 'no signed-in user: authentication is switched off', code: 'AUTH_NOT_ENFORCED' });
       if (!repository.getUserById || !repository.getWorkspace) {
         return send(501, { error: 'identity context not supported by repository' });
       }

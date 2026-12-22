@@ -58,6 +58,12 @@ export interface EntrySpecification {
   range?: PriceRange;
 }
 
+/** A new take-profit. index is the 1-based target number, when the message gives one. */
+export interface TargetChange {
+  index?: number;
+  price: string;
+}
+
 export interface SignalAction {
   type: SignalActionType;
   parameters?: {
@@ -65,6 +71,8 @@ export interface SignalAction {
     percentage?: number;
     targetIndex?: number;
     explanation?: string;
+    /** New take-profits (MODIFY_TP, or together with a stop-loss change). */
+    targets?: TargetChange[];
   };
 }
 

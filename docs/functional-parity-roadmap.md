@@ -41,6 +41,8 @@ Repository milestone numbers differ from `Project.md` §16 (see [ADR-002](decisi
 
 **Signal results** (2026-12-22): the [Signal Results tab](signal-results-report.md) works out take-profit or stop-loss outcomes and a win rate per channel, and LIMIT or MARKET for price-only signals, on demand and without saving anything.
 
+**Signal updates** (2026-12-22): follow-up messages are [read more accurately](signal-updates-report.md), including take-profit changes.
+
 ## Next milestone
 
 **Not selected.** The owner chooses the next milestone. Open owner decisions carried over from 5A/5B are listed in [milestone-5b-closeout-report.md](milestone-5b-closeout-report.md#still-open-owner-decisions-carried-over-not-started).

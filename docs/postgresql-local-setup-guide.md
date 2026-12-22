@@ -49,7 +49,7 @@ In `psql`, switch connection to the `buckslink` database:
 GRANT ALL ON SCHEMA public TO buckslink_dev;
 ```
 
-### Step 2.5: Apply All Seven Migrations, in Order
+### Step 2.5: Apply All Eight Migrations, in Order
 *(Updated 2026-12-17. This guide previously covered only 001.)* Run these in `psql` while connected to `buckslink`:
 ```sql
 \i D:/Trading/PipSync/database/migrations/001_initial_observatory.sql
@@ -59,6 +59,7 @@ GRANT ALL ON SCHEMA public TO buckslink_dev;
 \i D:/Trading/PipSync/database/migrations/005_telegram_connection_attempt_count.sql
 \i D:/Trading/PipSync/database/migrations/006_telegram_ingest_state.sql
 \i D:/Trading/PipSync/database/migrations/007_retention_and_source_deleted.sql
+\i D:/Trading/PipSync/database/migrations/008_source_workspace_and_revision_unique.sql
 ```
 * **001 only runs once**, on an empty database.
 * **003 seeds three development users** with a **public** password. Re-running it resets them. Change the admin password before connecting a real Telegram account (see [runbooks.md](runbooks.md)).

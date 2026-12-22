@@ -9,9 +9,10 @@
  * - If one bar touches both the stop-loss and the next take-profit, the order is unknown: UNCLEAR.
  * - Bars are mid prices, so the spread is not included.
  */
-import { DEFAULT_ENTRY_STYLE, type Direction, type EntrySpecification, type EntryStyle, type StoredSignal } from '../../../packages/contracts/src/signal.js';
+import { DEFAULT_ENTRY_STYLE, type Direction, type EntrySpecification, type EntryStyle, type StoredSignal, type TargetChange } from '../../../packages/contracts/src/signal.js';
 import type { SignalResult, SignalResultStatus, SignalVerdict } from '../../../packages/contracts/src/signal-result.js';
 import { resolveEntryOrder } from './entry-resolver.js';
+import { applyTargetChanges } from './update-parser.js';
 
 export interface PriceBar {
   /** Start of the minute, epoch milliseconds. */
@@ -29,6 +30,8 @@ export interface SignalChange {
   entry?: EntrySpecification;
   stopLoss?: string;
   takeProfits?: string[];
+  /** New targets from an update; those already reached stay reached. */
+  targets?: TargetChange[];
   breakeven?: boolean;
   close?: boolean;
   cancel?: boolean;
@@ -61,6 +64,7 @@ export function trackFromSignal(signal: StoredSignal): SignalTrack {
   const changes = revisions.map((revision): SignalChange => {
     const said = revision.structuredInterpretation;
     const at = Date.parse(revision.createdAt);
+    const targets = said.action?.parameters?.targets;
     switch (revision.actionType) {
       case 'ENTRY': {
         if (instrument && said.instrument && said.instrument !== instrument) instrumentChanged = true;
@@ -70,8 +74,9 @@ export function trackFromSignal(signal: StoredSignal): SignalTrack {
           stopLoss: said.stopLoss, ...(said.takeProfits.length > 0 ? { takeProfits: said.takeProfits } : {}),
         };
       }
-      case 'MODIFY_SL': return { at, stopLoss: said.action?.parameters?.price };
-      case 'BREAKEVEN': return { at, breakeven: true };
+      case 'MODIFY_SL': return { at, stopLoss: said.action?.parameters?.price, targets };
+      case 'MODIFY_TP': return { at, targets };
+      case 'BREAKEVEN': return { at, breakeven: true, targets };
       case 'CLOSE': return { at, close: true };
       case 'CANCEL': return { at, cancel: true };
       default: return { at };
@@ -147,6 +152,15 @@ export function evaluateSignal(track: SignalTrack, allBars: readonly PriceBar[],
     if (change.takeProfits) {
       const s = sign();
       targets = change.takeProfits.map(level).filter((n): n is number => n !== undefined).sort((a, b) => s * (a - b));
+    }
+    if (change.targets) {
+      const s = sign();
+      const reached = targets.slice(0, tpHits);
+      const next = applyTargetChanges(targets.map(String), change.targets);
+      const unnumbered = change.targets.every((t) => t.index === undefined);
+      // An unnumbered target replaces what is left; a numbered one may not touch a target already reached.
+      const left = (unnumbered ? next : next.slice(tpHits)).map(level).filter((n): n is number => n !== undefined);
+      targets = [...reached, ...left.sort((a, b) => s * (a - b))];
     }
     if (change.breakeven && filled !== undefined) {
       stopLoss = level(entry?.price) ?? sign() * filled;

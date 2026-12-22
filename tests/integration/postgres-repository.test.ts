@@ -39,9 +39,12 @@ if (!testDatabaseUrl) {
     const migration7 = await readFile(resolve(process.cwd(), 'database/migrations/007_retention_and_source_deleted.sql'), 'utf8');
     await admin.query(migration6);
     await admin.query(migration7);
-    // Re-running must be a no-op (both migrations are written to be re-runnable).
+    // Re-running must be a no-op (these migrations are written to be re-runnable).
     await admin.query(migration6);
     await admin.query(migration7);
+    const migration8 = await readFile(resolve(process.cwd(), 'database/migrations/008_source_workspace_and_revision_unique.sql'), 'utf8');
+    await admin.query(migration8);
+    await admin.query(migration8);
     repository = new PostgresObservatoryRepository(testDatabaseUrl, schema);
   });
   after(async () => {
@@ -63,6 +66,14 @@ if (!testDatabaseUrl) {
     assert.equal(signals[0].direction, 'SELL');
     assert.equal(signals[0].version, 1);
     assert.equal(signals[0].revisions?.length, 1);
+  });
+
+  test('migration 008: a source needs a workspace and a revision number cannot repeat', async () => {
+    await assert.rejects(admin.query(`UPDATE ${quotedSchema}.telegram_sources SET workspace_id = NULL`), { code: '23502' });
+    await assert.rejects(admin.query(`INSERT INTO ${quotedSchema}.signal_revisions
+      (id, signal_id, source_message_id, structured_interpretation, explanation, revision_number)
+      SELECT gen_random_uuid(), signal_id, source_message_id, '{}'::jsonb, 'synthetic duplicate', revision_number
+      FROM ${quotedSchema}.signal_revisions LIMIT 1`), { code: '23505' });
   });
 
   test('deduplicates new and repeated edit events without adding revisions', async () => {

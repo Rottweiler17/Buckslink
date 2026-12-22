@@ -2,9 +2,9 @@ import type {
   Direction,
   EntrySpecification,
   PriceRange,
-  SignalAction,
   SignalObservation,
 } from '../../../packages/contracts/src/signal.js';
+import { parseAction } from './update-parser.js';
 
 const priceRegex = '(\\d+(?:\\.\\d+)?)';
 /** Rejects a number that is a distance or a percentage ("SL 40 pips", "risk 2%") or a target number ("TP1 HIT"), not a price. */
@@ -144,53 +144,6 @@ function parseEntryValue(text: string, header: EntryHeader): { price: string; ra
   return { price, range: { min, max }, span };
 }
 
-function parseAction(text: string): { action: SignalAction; span: string } | undefined {
-  if (/\b(?:MOVE\s+SL\s+TO\s+BREAKEVEN|MOVE\s+SL\s+TO\s+BE|SET\s+SL\s+TO\s+BE|SL\s+TO\s+ENTRY|SL\s+(?:TO\s+)?BE|BREAKEVEN|BE\s+NOW)\b/i.test(text)) {
-    const span = text.match(/\b(?:MOVE\s+SL\s+TO\s+BREAKEVEN|MOVE\s+SL\s+TO\s+BE|SET\s+SL\s+TO\s+BE|SL\s+TO\s+ENTRY|SL\s+(?:TO\s+)?BE|BREAKEVEN|BE\s+NOW)\b/i)![0];
-    return { action: { type: 'BREAKEVEN' }, span };
-  }
-
-  const modifySl = text.match(/\b(?:MOVE\s+SL\s+TO|UPDATE\s+SL(?:\s+TO)?|NEW\s+SL|SL\s+NOW)\s*(?:@|:)?\s*(\d+(?:\.\d+)?)\b/i);
-  if (modifySl && modifySl[1]) {
-    return { action: { type: 'MODIFY_SL', parameters: { price: modifySl[1] } }, span: modifySl[0] };
-  }
-
-  const partial = text.match(/\b(?:PARTIAL\s+CLOSE|CLOSE\s+HALF|CLOSE\s+(\d+)\s*%|TAKE\s+(?:HALF|(\d+)\s*%\s+PROFIT))/i);
-  if (partial) {
-    const pct = partial[1] ?? partial[2];
-    const percentage = pct ? Number.parseInt(pct, 10) : 50;
-    return { action: { type: 'PARTIAL_CLOSE', parameters: { percentage } }, span: partial[0] };
-  }
-
-  const closeMatch = text.match(/\b(?:CLOSE\s+NOW|CLOSE\s+ALL|FULL\s+CLOSE|EXIT\s+NOW|CLOSE\s+POSITION)\b/i);
-  if (closeMatch) {
-    return { action: { type: 'CLOSE' }, span: closeMatch[0] };
-  }
-
-  const cancelMatch = text.match(/\b(?:CANCEL\s+PENDING(?:\s+ORDER)?|CANCEL\s+ORDER|CANCEL\s+(?:BUY|SELL)|CANCEL)\b/i);
-  if (cancelMatch) {
-    return { action: { type: 'CANCEL' }, span: cancelMatch[0] };
-  }
-
-  const targetHit = text.match(/\b(?:TP\s*(\d+)\s+HIT|TARGET\s*(\d+)\s+(?:HIT|REACHED)|SL\s+HIT)\b/i);
-  if (targetHit) {
-    const idx = targetHit[1] ?? targetHit[2];
-    const isSl = targetHit[0].toUpperCase().includes('SL');
-    return {
-      action: {
-        type: 'STATUS_UPDATE',
-        parameters: {
-          targetIndex: idx ? Number.parseInt(idx, 10) : undefined,
-          explanation: isSl ? 'Stop-loss hit' : `Take-profit ${idx ?? 1} hit`,
-        },
-      },
-      span: targetHit[0],
-    };
-  }
-
-  return undefined;
-}
-
 export function parseSignal(text: string | undefined, telegramMessageId: string): SignalObservation {
   const base: SignalObservation = {
     schemaVersion: 1,
@@ -223,17 +176,22 @@ export function parseSignal(text: string | undefined, telegramMessageId: string)
   }
 
   // Check if message is a follow-up action / update command
-  const actionResult = parseAction(clean);
+  const actionResult = parseAction(clean, isKnownInstrument);
   const potentialInstrument = findKnownInstrument(clean);
 
   const slMatch = clean.match(new RegExp(`\\b(?:SL|S/L|STOP\\s*-?\\s*LOSS)\\s*(?:@|:|=|-|AT\\b)?\\s*${priceRegex}\\b${notDistance}`, 'i'));
-  // TP lines may number the target ("TP1: 2655") or list several ("TP 2640/2630").
-  const tpRegex = new RegExp(`\\b(?:TP|T/P|TAKE\\s*-?\\s*PROFIT)(?:[- ]?[1-9]\\b(?!\\.\\d))?\\s*(?:@|:|=|-|AT\\b)?\\s*((?:${priceRegex}\\b${notDistance}(?:\\s*[/|,]\\s*\\d+(?:\\.\\d+)?\\b${notDistance})*)|OPEN\\b)`, 'gi');
+  // TP lines may number the target ("TP1: 2655") or list several ("TP 2640/2630"). A bare "TP1" has no price.
+  const tpRegex = new RegExp(`\\b(?:TP|T/P|TAKE\\s*-?\\s*PROFIT)(?![- ]?[1-9]\\b(?!\\.\\d)(?!\\s*(?:@|:|=|-|AT\\b)?\\s*(?:\\d|OPEN\\b)))(?:[- ]?[1-9]\\b(?!\\.\\d))?\\s*(?:@|:|=|-|AT\\b)?\\s*((?:${priceRegex}\\b${notDistance}(?:\\s*[/|,]\\s*\\d+(?:\\.\\d+)?\\b${notDistance})*)|OPEN\\b)`, 'gi');
   const tpMatches = [...clean.matchAll(tpRegex)];
 
   const header = findEntryHeader(clean, Boolean(slMatch) || tpMatches.length > 0);
 
   if (header) {
+    // A complete new signal may end with advice such as "close half at TP1". That is not an update,
+    // and treating it as one would lose the signal. Reposts marked as hit or closed stay updates.
+    const complete = Boolean(slMatch) && tpMatches.length > 0;
+    const advice = ['BREAKEVEN', 'MODIFY_SL', 'MODIFY_TP', 'PARTIAL_CLOSE'].includes(actionResult?.action.type ?? '');
+    const headerAction = complete && advice ? undefined : actionResult?.action;
     const { direction, instrument, modifier } = header;
     spans.push(header.span);
     const warnings: string[] = [];
@@ -301,7 +259,7 @@ export function parseSignal(text: string | undefined, telegramMessageId: string)
         entry,
         stopLoss,
         takeProfits,
-        action: actionResult?.action,
+        action: headerAction,
         warnings: [...warnings, ...ambiguityReasons],
         ambiguityReasons,
         parsingMethod: 'deterministic-v1',
@@ -317,7 +275,7 @@ export function parseSignal(text: string | undefined, telegramMessageId: string)
       entry,
       stopLoss,
       takeProfits,
-      action: actionResult?.action,
+      action: headerAction,
       warnings,
       parsingMethod: 'deterministic-v1',
       evidence: { telegramMessageId, spans },

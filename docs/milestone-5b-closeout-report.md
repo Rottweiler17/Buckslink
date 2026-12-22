@@ -67,7 +67,7 @@ Method: read-only transactions on `buckslink`, reporting counts only. Parser res
 * Phone number at rest.
 * Pruning channels the account has left.
 * The discovery cap of 1000.
-* Remaining audit items D2, D3, D4 and D6.
+* Remaining audit items D3 and D6. (D2 and D4 were fixed by migration 008 on 2026-12-22.)
 * Dependency upgrades: postcss via Next 16, zod v4, semver.
 * A user-facing privacy notice before anyone other than the owner connects an account (compliance §6.3 item 4).
 * **Template default:** the owner changed `.env.example` to `TELEGRAM_INGESTION_ENABLED=true` and chose to keep it that way (2026-12-21). The code default is still `false`, so ingestion stays off when the variable is missing. A new setup copied from the template, however, will listen as soon as an account is connected and the worker runs.

@@ -1,16 +1,16 @@
 # Data model
 
-*Updated 2026-12-18. Source of truth: `database/migrations/001`–`007`, applied in numeric order. There is no migration ledger table, so the applied state must be checked by inspecting the schema (see [runbooks.md](runbooks.md)).*
+*Updated 2026-12-22. Source of truth: `database/migrations/001`–`008`, applied in numeric order. There is no migration ledger table, so the applied state must be checked by inspecting the schema (see [runbooks.md](runbooks.md)).*
 
 ## Tables (13)
 
 | Table | Migration | Purpose | Key constraints |
 | --- | --- | --- | --- |
-| `telegram_sources` | 001; 003 adds `workspace_id`; 004 changes uniqueness | Chats allowlisted for monitoring, per workspace | `UNIQUE (workspace_id, telegram_chat_id)`; `enabled` defaults false; `workspace_id` is **nullable** (legacy rows were backfilled to the default workspace) |
+| `telegram_sources` | 001; 003 adds `workspace_id`; 004 changes uniqueness; 008 requires `workspace_id` | Chats allowlisted for monitoring, per workspace | `UNIQUE (workspace_id, telegram_chat_id)`; `enabled` defaults false; `workspace_id` is required |
 | `telegram_messages` | 001; 007 adds `deleted_at_source`, `content_purged_at` and a `received_at` index | Current logical message state | `UNIQUE (source_id, telegram_message_id)`; FK to `telegram_sources` |
 | `message_revisions` | 001; 007 adds `content_purged_at` | Immutable content snapshots for original and edit events | `UNIQUE (message_id, revision_number)` |
 | `signals` | 001; 002 adds `last_action_type`, `related_message_ids`; 007 adds the `SOURCE_DELETED` status and an `updated_at` index | Parsed signal root and current lifecycle state | `lifecycle_status` enum: OBSERVED, AMBIGUOUS, UNCLASSIFIED, ACTIVE, MODIFIED, CLOSED, CANCELLED, SOURCE_DELETED; `stop_loss NUMERIC(20,8)`; no executable fields |
-| `signal_revisions` | 001; 002 adds `revision_number`, `action_type` | Versioned deterministic interpretation, uncertainty and explanation | FK to signal and source message; indexed on `(signal_id, revision_number)` but **not unique** |
+| `signal_revisions` | 001; 002 adds `revision_number`, `action_type`; 008 adds uniqueness | Versioned deterministic interpretation, uncertainty and explanation | FK to signal and source message; `UNIQUE (signal_id, revision_number)` |
 | `workspaces` | 003 | Tenants | `UNIQUE (slug)`; seeded `default` (`00000000-…-0001`) |
 | `users` | 003 | Accounts (scrypt password hashes) | `UNIQUE (email)`; three development users seeded |
 | `workspace_members` | 003 | Membership and role | `UNIQUE (workspace_id, user_id)`; `role` enum VIEWER, OPERATOR, ADMIN |

@@ -8,7 +8,7 @@ Run the commands in the README with `PIPSYNC_MODE=fixture` (the default). The AP
 
 After provisioning PostgreSQL, set `PIPSYNC_MODE=postgres` and `DATABASE_URL` in `.env`. The API loads `.env` locally.
 
-Apply **all seven** migrations **in order** with a PostgreSQL client. There is no migration runner or ledger yet.
+Apply **all eight** migrations **in order** with a PostgreSQL client. There is no migration runner or ledger yet.
 
 ```powershell
 psql $env:DATABASE_URL -f database/migrations/001_initial_observatory.sql
@@ -18,15 +18,16 @@ psql $env:DATABASE_URL -f database/migrations/004_telegram_connections_and_chann
 psql $env:DATABASE_URL -f database/migrations/005_telegram_connection_attempt_count.sql
 psql $env:DATABASE_URL -f database/migrations/006_telegram_ingest_state.sql
 psql $env:DATABASE_URL -f database/migrations/007_retention_and_source_deleted.sql
+psql $env:DATABASE_URL -f database/migrations/008_source_workspace_and_revision_unique.sql
 ```
 
-**Applied to `buckslink`:** 001–007 (006 and 007 on 2026-12-18).
+**Applied to `buckslink`:** 001–008 (006 and 007 on 2026-12-18, 008 on 2026-12-22).
 
 **Run 007 on its own.** It adds the `SOURCE_DELETED` enum value. That value cannot be removed later, and it can only be used after the migration commits.
 
 Cautions:
 * **001 is not re-runnable.** It uses plain `CREATE TABLE` and `CREATE TYPE`. Apply it only to an empty database.
-* **002–007 are written to be idempotent** (`IF NOT EXISTS` and `ON CONFLICT`).
+* **002–008 are written to be idempotent** (`IF NOT EXISTS` and `ON CONFLICT`).
 * **Re-applying 003 resets the seeded users' passwords** to the public development password.
 * `004` needs PostgreSQL 13 or later (`gen_random_uuid()`).
 
