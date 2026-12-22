@@ -32,7 +32,7 @@ Safety:
 
 `db:record` and `db:migrate` create one new table, `schema_migrations` (version, name, checksum, time, and whether it was only recorded).
 
-**Not yet run on `buckslink`:** it adds a table, so it waits for the owner's approval. `db:status` was run there and found all 8 migrations present.
+**Recorded on `buckslink` on 2026-12-22, 23:25 IST:** 001–008 are marked as recorded, no migration was run, and `db:migrate` reports nothing to apply.
 
 ## Verification
 - New R test (10 cases), and `tests/integration/migrations.test.ts` (3 tests in temporary schemas, removed afterwards): empty database, hand-migrated database, passwords not reset, failure rollback, refused changes.
