@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_ENTRY_STYLE, type Direction, type EntryDecision, type EntryStyle, type SignalRevisionRecord, type StoredSignal } from '../../../packages/contracts/src/signal.js';
+import { DEFAULT_ENTRY_STYLE, type EntryStyle, type SignalRevisionRecord, type StoredSignal } from '../../../packages/contracts/src/signal.js';
 import type { SourceInput, TelegramMessageEvent } from '../../../packages/contracts/src/telegram.js';
 import type { AuthSession, UserSummary, Workspace, WorkspaceMember, WorkspaceRole } from '../../../packages/contracts/src/auth.js';
 import type { DiscoveredChannel, TelegramConnectionStatus } from '../../../packages/contracts/src/telegram-discovery.js';
@@ -154,15 +154,6 @@ export class FixtureObservatoryRepository implements ObservatoryRepository {
       }
     }
     return results.slice(0, limit);
-  }
-
-  async saveEntryDecision(workspaceId: string, signalId: string, expected: { direction: Direction; price: string }, decision: EntryDecision): Promise<boolean> {
-    const stored = this.signals.get(signalId);
-    if (!stored || stored.workspaceId !== workspaceId || stored.signal.lifecycleStatus === 'SOURCE_DELETED') return false;
-    const entry = stored.signal.entrySpecification;
-    if (stored.signal.direction !== expected.direction || entry.type !== 'AT_PRICE' || entry.price !== expected.price || entry.decision) return false;
-    this.signals.set(signalId, { ...stored, signal: { ...stored.signal, entrySpecification: { ...entry, decision } } });
-    return true;
   }
 
   async ingest(event: TelegramMessageEvent, workspaceId = DEFAULT_WORKSPACE_ID): Promise<IngestedMessage | undefined> {

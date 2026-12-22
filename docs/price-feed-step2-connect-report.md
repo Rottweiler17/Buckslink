@@ -2,6 +2,8 @@
 
 When a price-only signal such as `SELL CADJPY @ 108.250` arrives, the listener fetches the current price and applies that channel's entry style. The dashboard then shows, for example, **SELL LIMIT at 108.250**. BucksLink still places no orders.
 
+> **Superseded on 2026-12-22.** The listener no longer decides or saves LIMIT/MARKET, because Tiingo's free plan does not allow keeping such results. It is now worked out on demand: see [signal-results-report.md](signal-results-report.md#limit-or-market-also-on-demand). The rest of this report is history.
+
 ## Turn it on
 Off by default. In `.env`, next to `TIINGO_API_KEY`:
 

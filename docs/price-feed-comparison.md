@@ -32,7 +32,7 @@
 ## How it would work
 - One small price module, so the provider can be swapped. Off by default.
 - Only the symbol is sent to the provider. Never message text, channel names or account details.
-- The price stays in memory for a few seconds. BucksLink saves only the result (LIMIT or MARKET), the time and the provider name, **not the price**, because of Tiingo's storage rule.
+- The price stays in memory for a few seconds. BucksLink saves only the result (LIMIT or MARKET), the time and the provider name, **not the price**, because of Tiingo's storage rule. **Correction (2026-12-22):** on the free plan the rule also covers saved results, so nothing is saved now; see [signal-results-report.md](signal-results-report.md#limit-or-market-also-on-demand).
 - If the price is missing, stale or the symbol is unsupported, the signal stays "needs current price". It never guesses.
 - The API key goes in `.env`, entered by the owner. It is never logged or shown.
 - No orders are placed.

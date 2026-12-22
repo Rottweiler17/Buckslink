@@ -8,8 +8,6 @@
 import { clearTimeout, setTimeout } from 'node:timers';
 import { ZodError } from 'zod';
 import { parseConfiguration } from '../../api/src/config.js';
-import { LivePriceEntryDecider, type EntryDecider } from '../../market-data/src/entry-decider.js';
-import { TiingoPriceFeed } from '../../market-data/src/tiingo-price-feed.js';
 import { TelegramSessionCrypto } from './crypto-session.js';
 import { IngestionWorker } from './ingest-worker.js';
 import { PostgresObservatoryRepository } from './postgres-repository.js';
@@ -43,19 +41,10 @@ async function main(): Promise<void> {
   const apiId = configuration.TELEGRAM_API_ID;
   const apiHash = configuration.TELEGRAM_API_HASH;
   const repository = new PostgresObservatoryRepository(configuration.DATABASE_URL);
-  // Optional: a missing key must not stop message ingestion.
-  let entryDecider: EntryDecider | undefined;
-  if (configuration.PRICE_FEED_ENABLED && configuration.TIINGO_API_KEY) {
-    entryDecider = new LivePriceEntryDecider(new TiingoPriceFeed({ apiKey: configuration.TIINGO_API_KEY }), 'tiingo');
-    log('prices.enabled', { provider: 'tiingo' });
-  } else {
-    log('prices.disabled', { reason: configuration.PRICE_FEED_ENABLED ? 'TIINGO_API_KEY is not set' : 'PRICE_FEED_ENABLED is not true' });
-  }
   const worker = new IngestionWorker({
     repository,
     sessionCrypto: new TelegramSessionCrypto(configuration.TELEGRAM_SESSION_ENCRYPTION_KEY),
     createUpdateSource: () => new GramJsUpdateSource(apiId, apiHash),
-    entryDecider,
     log,
   });
 

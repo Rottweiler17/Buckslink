@@ -700,30 +700,6 @@ if (!testDatabaseUrl) {
     assert.deepEqual(raw.rows[0].configuration, { entryStyle: 'ALWAYS_MARKET' });
   });
 
-  test('entry decision: saved once in entry_specification, workspace-scoped, kept by unrelated edits and dropped when the entry changes', async () => {
-    const wsId = randomUUID();
-    await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`, [wsId, 'decision-ws', 'Decision Test Workspace']);
-    const chat = '-1009900000002';
-    await repository.upsertSource({ telegramChatId: chat, displayTitle: 'Decision channel', enabled: true }, wsId);
-    const at = '2026-12-22T10:00:00.000Z';
-    const event = (kind: 'new' | 'edit', text: string, editedAt?: string) => ({ kind, sourceTelegramChatId: chat, telegramMessageId: '1', text, messageAt: at, ...(editedAt ? { editedAt } : {}) });
-    const id = (await repository.ingest(event('new', 'SELL CADJPY @ 108.250 SL 108.600'), wsId))!.signal!.id;
-    const decision = { orderType: 'LIMIT' as const, style: 'PRICE_RELATIVE' as const, decidedAt: at, provider: 'tiingo' };
-    const expected = { direction: 'SELL' as const, price: '108.250' };
-    const saved = async () => (await repository.getSignal(id, wsId))!.entrySpecification.decision;
-
-    assert.equal(await repository.saveEntryDecision(randomUUID(), id, expected, decision), false, 'another workspace');
-    assert.equal(await repository.saveEntryDecision(wsId, id, { ...expected, price: '108.300' }, decision), false, 'entry changed meanwhile');
-    assert.equal(await repository.saveEntryDecision(wsId, id, expected, decision), true);
-    assert.equal(await repository.saveEntryDecision(wsId, id, expected, { ...decision, orderType: 'MARKET' }), false, 'decided only once');
-    assert.deepEqual(await saved(), decision);
-
-    await repository.ingest(event('edit', 'SELL CADJPY @ 108.250 SL 108.600 TP 107.750', '2026-12-22T10:01:00.000Z'), wsId);
-    assert.deepEqual(await saved(), decision, 'a new TP keeps it');
-    await repository.ingest(event('edit', 'SELL CADJPY @ 108.300 SL 108.600 TP 107.750', '2026-12-22T10:02:00.000Z'), wsId);
-    assert.equal(await saved(), undefined, 'a new entry price needs a new decision');
-  });
-
   test('5B step 4: deletion purges immediately (SOURCE_DELETED) and 90-day retention deletes or tombstones', async () => {
     const wsId = randomUUID();
     await admin.query(`INSERT INTO "${schema}"."workspaces" (id, slug, name) VALUES ($1, $2, $3)`, [wsId, 'retention-ws', 'Retention Test Workspace']);

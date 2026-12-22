@@ -2,8 +2,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import { ZodError, z } from 'zod';
 import { parseSignal } from '../../signal-engine/src/parser.js';
-import { describeStoredEntry, resolveEntryOrder } from '../../signal-engine/src/entry-resolver.js';
+import { resolveEntryOrder } from '../../signal-engine/src/entry-resolver.js';
 import { DEFAULT_ENTRY_STYLE, ENTRY_STYLES, type EntryStyle } from '../../../packages/contracts/src/signal.js';
+import { buildSignalResults } from '../../market-data/src/signal-results.js';
+import { TiingoPriceHistory, type PriceHistory } from '../../market-data/src/tiingo-price-history.js';
+import type { SignalResultsResponse } from '../../../packages/contracts/src/signal-result.js';
 import { DeterministicRiskEvaluator } from '../../risk-engine/src/risk-evaluator.js';
 import { DEFAULT_INSTRUMENTS } from '../../risk-engine/src/instruments.js';
 import { FixtureObservatoryRepository } from '../../telegram-listener/src/fixture-repository.js';
@@ -46,6 +49,7 @@ import {
 } from './config.js';
 
 const messageQuery = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
+const resultsQuery = z.object({ days: z.enum(['7', '14', '30']).default('7').transform(Number) });
 const signalQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
   status: z.enum(['OBSERVED', 'ACTIVE', 'MODIFIED', 'CLOSED', 'CANCELLED', 'AMBIGUOUS', 'UNCLASSIFIED', 'SOURCE_DELETED']).optional(),
@@ -343,6 +347,7 @@ export function createObservatoryApi(
   rateLimiterOverride?: InMemoryRateLimiter,
   telegramAdapterOverride?: ITelegramClientAdapter,
   sessionCryptoOverride?: TelegramSessionCrypto,
+  priceHistoryOverride?: PriceHistory,
 ): Server {
   const configuration: ApiConfiguration = {
     NODE_ENV: options.NODE_ENV ?? 'development',
@@ -360,8 +365,14 @@ export function createObservatoryApi(
     TELEGRAM_SESSION_ENCRYPTION_KEY: options.TELEGRAM_SESSION_ENCRYPTION_KEY ?? DEFAULT_TELEGRAM_SESSION_KEY,
     TRUST_PROXY: options.TRUST_PROXY ?? false,
     TELEGRAM_INGESTION_ENABLED: options.TELEGRAM_INGESTION_ENABLED ?? false,
-    PRICE_FEED_ENABLED: false, // used by the ingestion worker only
+    PRICE_FEED_ENABLED: options.PRICE_FEED_ENABLED ?? false,
+    TIINGO_API_KEY: options.TIINGO_API_KEY,
   };
+  const priceHistory = priceHistoryOverride ?? (
+    configuration.PRICE_FEED_ENABLED && configuration.TIINGO_API_KEY ? new TiingoPriceHistory({ apiKey: configuration.TIINGO_API_KEY }) : undefined
+  );
+  /** Repeated clicks share one calculation. Dropped as soon as it finishes: results are never kept. */
+  const resultsInFlight = new Map<string, Promise<SignalResultsResponse>>();
   const loginRateLimiter = rateLimiterOverride ?? new InMemoryRateLimiter();
   const telegramAuthRateLimiter = new InMemoryRateLimiter();
   const telegramSyncRateLimiter = new InMemoryRateLimiter();
@@ -1325,7 +1336,7 @@ export function createObservatoryApi(
         const styles = await entryStylesBySource(auth.workspaceId);
         return send(200, messages.map((message) => {
           const signal = parseSignal(message.content, message.telegramMessageId);
-          // Rule in words only. The decision made on arrival belongs to the signal (/api/signals).
+          // Rule in words only: LIMIT or MARKET is worked out on demand (/api/signals/results), never here.
           const entryResolution = signal.direction
             ? resolveEntryOrder({ direction: signal.direction, entry: signal.entry, style: styles.get(message.sourceId) })
             : undefined;
@@ -1354,8 +1365,34 @@ export function createObservatoryApi(
         const styles = await entryStylesBySource(auth.workspaceId);
         return send(200, signals.map((signal) => ({
           ...signal,
-          entryResolution: describeStoredEntry({ direction: signal.direction, entry: signal.entrySpecification, style: styles.get(signal.sourceId) }),
+          entryResolution: resolveEntryOrder({ direction: signal.direction, entry: signal.entrySpecification, style: styles.get(signal.sourceId) }),
         })));
+      } catch (error) {
+        reportStorageFailure(error);
+        return send(503, { error: 'storage unavailable' });
+      }
+    }
+
+    // Hypothetical results, worked out on demand from price history. Nothing is saved.
+    if (url.pathname === '/api/signals/results' && request.method === 'GET') {
+      const auth = await authenticateAndAuthorize(request, response, configuration, repository, 'VIEWER');
+      if (!auth.authorized) return;
+      const parsed = resultsQuery.safeParse(Object.fromEntries(url.searchParams));
+      if (!parsed.success) return send(400, { error: 'invalid query parameters' });
+      if (!priceHistory) return send(409, { error: 'the price feed is switched off', code: 'PRICE_FEED_DISABLED' });
+      const key = `${auth.workspaceId}:${parsed.data.days}`;
+      try {
+        let work = resultsInFlight.get(key);
+        if (!work) {
+          work = (async () => buildSignalResults({
+            signals: await repository.listSignals(500, auth.workspaceId),
+            sources: (await repository.listSources?.(10_000, auth.workspaceId)) ?? [],
+            history: priceHistory,
+            days: parsed.data.days,
+          }))().finally(() => resultsInFlight.delete(key));
+          resultsInFlight.set(key, work);
+        }
+        return send(200, await work);
       } catch (error) {
         reportStorageFailure(error);
         return send(503, { error: 'storage unavailable' });

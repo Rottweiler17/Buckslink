@@ -13,7 +13,6 @@
 import {
   DEFAULT_ENTRY_STYLE,
   type Direction,
-  type EntryDecision,
   type EntryResolution,
   type EntrySpecification,
   type EntryStyle,
@@ -83,32 +82,4 @@ export function resolveEntryOrder(input: ResolveEntryInput): EntryResolution {
     explicit: false,
     rule: `Entry ${entry.price} is ${entryPrice === current ? 'at' : direction === 'SELL' ? 'below' : 'above'} the current price ${current}: ${direction} at market.`,
   };
-}
-
-const UNRESOLVED_REASONS: Record<string, string> = {
-  SIGNAL_TOO_OLD: 'the signal was already more than 2 minutes old when it was read',
-  STALE: 'the live price was out of date (the market may be closed)',
-  UNSUPPORTED_SYMBOL: 'the price provider does not cover this symbol',
-  RATE_LIMITED: "the price provider's request limit was reached",
-  UNAUTHORIZED: 'the price provider rejected the API key',
-};
-
-/** What the dashboard shows for a stored signal: the decision made on arrival if there is one, otherwise the rule. */
-export function describeStoredEntry(input: { direction?: Direction; entry: EntrySpecification; style?: EntryStyle }): EntryResolution {
-  const decision: EntryDecision | undefined = input.entry.decision;
-  const { direction, entry } = input;
-  if (!decision || !direction || !entry.price) return resolveEntryOrder(input);
-  if (decision.orderType === 'UNRESOLVED') {
-    const { rule } = resolveEntryOrder({ direction, entry, style: decision.style });
-    const why = UNRESOLVED_REASONS[decision.reason ?? ''] ?? 'the live price was not available';
-    return { style: decision.style, orderType: 'UNRESOLVED', explicit: false, decidedAt: decision.decidedAt, rule: `Not decided: ${why}. ${rule.replace('Needs the current price: ', 'Rule: ')}` };
-  }
-  if (decision.orderType === 'LIMIT') {
-    const side = direction === 'SELL' ? 'above' : 'below';
-    return { style: decision.style, orderType: 'LIMIT', price: entry.price, explicit: false, decidedAt: decision.decidedAt, rule: `The entry was ${side} the market price when the signal arrived.` };
-  }
-  const why = decision.style === 'ALWAYS_MARKET'
-    ? `This channel's style is "always market"; the stated ${entry.price} is informational.`
-    : `The entry was not ${direction === 'SELL' ? 'above' : 'below'} the market price when the signal arrived.`;
-  return { style: decision.style, orderType: 'MARKET', explicit: false, decidedAt: decision.decidedAt, rule: why };
 }

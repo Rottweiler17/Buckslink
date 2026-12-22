@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { DEFAULT_ENTRY_STYLE, type Direction, type EntryDecision } from '../../../packages/contracts/src/signal.js';
+import { DEFAULT_ENTRY_STYLE } from '../../../packages/contracts/src/signal.js';
 import type {
   EntrySpecification,
   EntryStyle,
@@ -181,23 +181,6 @@ export class PostgresObservatoryRepository implements ObservatoryRepository {
       [workspaceId, limit]
     );
     return res.rows.map(sourceFromRow);
-  }
-
-  async saveEntryDecision(workspaceId: string, signalId: string, expected: { direction: Direction; price: string }, decision: EntryDecision): Promise<boolean> {
-    // updated_at is left alone: this completes the signal, it is not new activity on it.
-    const result = await this.pool.query(
-      `UPDATE ${this.tables.signals} s
-       SET entry_specification = jsonb_set(s.entry_specification, '{decision}', $5::jsonb)
-       FROM ${this.tables.sources} src
-       WHERE s.id = $2 AND src.id = s.source_id AND src.workspace_id = $1
-         AND s.lifecycle_status <> 'SOURCE_DELETED'
-         AND s.direction::text = $3
-         AND s.entry_specification->>'type' = 'AT_PRICE'
-         AND s.entry_specification->>'price' = $4
-         AND s.entry_specification->'decision' IS NULL`,
-      [workspaceId, signalId, expected.direction, expected.price, JSON.stringify(decision)]
-    );
-    return result.rowCount === 1;
   }
 
   async ingest(event: TelegramMessageEvent, workspaceId = DEFAULT_WORKSPACE_ID): Promise<IngestedMessage | undefined> {

@@ -1615,3 +1615,19 @@ body {
   font-size: 11px;
 }
 
+
+/* Signal Results tab */
+.results-note { font-size: 13px; color: var(--text-secondary); line-height: 1.5; }
+.results-error { font-size: 13px; color: #f87171; }
+.results-few { color: var(--text-muted); font-size: 12px; }
+.results-select {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-accent);
+  color: var(--text-primary);
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+.result-win { color: var(--color-buy); font-weight: 700; }
+.result-loss { color: var(--color-sell); font-weight: 700; }
+.result-none { color: var(--text-muted); }

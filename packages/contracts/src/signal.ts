@@ -24,22 +24,6 @@ export interface EntryResolution {
   explicit: boolean;
   /** Plain-language explanation for the dashboard. */
   rule: string;
-  /** Set when this was decided from the live price as the signal arrived. */
-  decidedAt?: string;
-}
-
-/**
- * The saved outcome for one AT_PRICE signal, decided once when it arrived. Must never hold the market
- * price itself: the price provider's terms do not allow storing it.
- */
-export interface EntryDecision {
-  orderType: 'MARKET' | 'LIMIT' | 'UNRESOLVED';
-  style: EntryStyle;
-  decidedAt: string;
-  /** Price provider asked, if one was needed. */
-  provider?: string;
-  /** Why it is UNRESOLVED: SIGNAL_TOO_OLD, or a price feed reason such as STALE. */
-  reason?: string;
 }
 export type SignalClassification = 'OBSERVED' | 'UNCLASSIFIED' | 'AMBIGUOUS';
 export type SignalLifecycleStatus =
@@ -72,7 +56,6 @@ export interface EntrySpecification {
   type: EntryType;
   price?: string;
   range?: PriceRange;
-  decision?: EntryDecision;
 }
 
 export interface SignalAction {

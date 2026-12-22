@@ -1,5 +1,6 @@
 'use client';
 
+import { ResultsPanel, useSignalResults } from './results-panel';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { LoginScreen, type SessionIdentity } from './login-screen';
 
@@ -64,19 +65,15 @@ interface EntryResolution {
   price?: string;
   explicit: boolean;
   rule: string;
-  decidedAt?: string;
-}
-
-/** "SELL LIMIT at 104.440" once decided from the live price; undefined while there is only a rule. */
-function decidedEntry(resolution: EntryResolution | undefined, direction: string | undefined): string | undefined {
-  if (!resolution?.decidedAt || resolution.orderType === 'UNRESOLVED' || !direction) return undefined;
-  return resolution.orderType === 'LIMIT' ? `${direction} LIMIT at ${resolution.price}` : `${direction} at MARKET`;
 }
 
 const ENTRY_STYLE_LABEL: Record<EntryStyle, { label: string; help: string }> = {
   PRICE_RELATIVE: { label: 'Price-relative', help: 'SELL above / BUY below the current price → limit at the entry; otherwise market.' },
   ALWAYS_MARKET: { label: 'Always market', help: 'Enter at market whenever a signal arrives; the stated price is informational.' },
 };
+
+/** Once LIMIT or MARKET is known, the rule no longer "needs" a price. */
+const ruleText = (rule: string, checked: boolean): string => (checked ? rule.replace('Needs the current price: ', 'Rule: ') : rule);
 
 function entryLabel(entry: EntrySpecification | undefined): string {
   if (!entry) return 'UNKNOWN';
@@ -269,6 +266,17 @@ export default function ObservatoryDashboard() {
     return res;
   }, [markSignedOut]);
 
+  const results = useSignalResults(apiFetch);
+  const { clear: clearResults } = results;
+  // The next person to sign in on this page must not see the last one's results.
+  useEffect(() => { if (authStatus === 'signed-out') clearResults(); }, [authStatus, clearResults]);
+  /** "SELL LIMIT at 104.440" once checked; undefined until then. */
+  const orderText = (sig: StoredSignal): string | undefined => {
+    const order = results.entryOrder(sig.id, sig.version);
+    if (!order) return undefined;
+    return order === 'LIMIT' ? `${sig.direction} LIMIT at ${sig.entrySpecification.price}` : `${sig.direction} at MARKET`;
+  };
+
   const handleSignOut = async () => {
     try {
       await fetch('/api/auth/logout', { method: 'POST' });
@@ -287,7 +295,7 @@ export default function ObservatoryDashboard() {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   // Filters & Controls
-  const [activeTab, setActiveTab] = useState<'signals' | 'timeline' | 'sources' | 'telegram' | 'trading_hub' | 'policy'>('signals');
+  const [activeTab, setActiveTab] = useState<'signals' | 'results' | 'timeline' | 'sources' | 'telegram' | 'trading_hub' | 'policy'>('signals');
   const [directionFilter, setDirectionFilter] = useState<'ALL' | 'BUY' | 'SELL' | 'WARNINGS'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [limit, setLimit] = useState(50);
@@ -1000,6 +1008,13 @@ export default function ObservatoryDashboard() {
           </button>
 
           <button
+            className={`nav-tab-btn ${activeTab === 'results' ? 'active' : ''}`}
+            onClick={() => setActiveTab('results')}
+          >
+            Signal Results
+          </button>
+
+          <button
             className={`nav-tab-btn ${activeTab === 'timeline' ? 'active' : ''}`}
             onClick={() => setActiveTab('timeline')}
           >
@@ -1042,6 +1057,8 @@ export default function ObservatoryDashboard() {
           </button>
         </nav>
 
+        {activeTab === 'results' && <ResultsPanel results={results} />}
+
         {/* TAB 0: STRUCTURED SIGNALS & CONTEXT THREADS */}
         {activeTab === 'signals' && (
           <div>
@@ -1052,6 +1069,15 @@ export default function ObservatoryDashboard() {
                 </span>
               </div>
               <div className="filter-group-right">
+                {results.error && <span className="results-error" role="alert">{results.error}</span>}
+                <button
+                  className="btn-refresh"
+                  onClick={() => void results.check()}
+                  disabled={results.loading}
+                  title="Compares each price-only signal in the chosen period (Signal Results tab) with the price when it was posted. Nothing is saved."
+                >
+                  {results.loading ? 'Checking prices...' : 'Check limit / market'}
+                </button>
                 <button
                   className="btn-refresh"
                   onClick={() => fetchData(false)}
@@ -1113,13 +1139,10 @@ export default function ObservatoryDashboard() {
                           <span className="target-value">
                             {entryLabel(sig.entrySpecification)}
                           </span>
-                          {decidedEntry(sig.entryResolution, sig.direction) && (
-                            <span className="entry-decided">{decidedEntry(sig.entryResolution, sig.direction)}</span>
-                          )}
+                          {orderText(sig) && <span className="entry-decided">{orderText(sig)}</span>}
                           {sig.entryResolution && !sig.entryResolution.explicit && (
                             <span className="entry-rule" title={ENTRY_STYLE_LABEL[sig.entryResolution.style].help}>
-                              {ENTRY_STYLE_LABEL[sig.entryResolution.style].label}: {sig.entryResolution.rule}
-                              {sig.entryResolution.decidedAt && ` Checked at ${formatTimestamp(sig.entryResolution.decidedAt)}.`}
+                              {ENTRY_STYLE_LABEL[sig.entryResolution.style].label}: {ruleText(sig.entryResolution.rule, orderText(sig) !== undefined)}
                             </span>
                           )}
                         </div>
@@ -1479,15 +1502,15 @@ export default function ObservatoryDashboard() {
                                   ({signal.entry.type === 'AT_PRICE' ? 'AT PRICE' : signal.entry.type})
                                 </small>
                                 {(() => {
-                                  // The decision made on arrival belongs to the signal this message started.
+                                  // LIMIT or MARKET belongs to the signal this message started.
                                   const started = signals.find((s) => s.sourceId === msg.sourceId && s.rootTelegramMessageId === msg.telegramMessageId);
                                   const resolution = started?.entryResolution ?? msg.entryResolution;
                                   if (!resolution || resolution.explicit) return null;
-                                  const decided = decidedEntry(resolution, signal.direction);
+                                  const decided = started && orderText(started);
                                   return (
                                     <>
                                       {decided && <span className="entry-decided">{decided}</span>}
-                                      <span className="entry-rule">{resolution.rule}</span>
+                                      <span className="entry-rule">{ruleText(resolution.rule, decided !== undefined)}</span>
                                     </>
                                   );
                                 })()}
