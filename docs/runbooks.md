@@ -149,6 +149,10 @@ npm run dev:listener
 
 **Deletions** in allowlisted chats are applied immediately (step 4; see the retention job below).
 
+## Price feed check (Tiingo)
+
+Put the key in `.env` as `TIINGO_API_KEY`, then run `npm run prices:check` (about 50 seconds; market hours only). It reports price age and problems, and saves nothing. Not connected to signals yet: see [price-feed-step1-test-report.md](price-feed-step1-test-report.md).
+
 ## Retention job (90 days)
 
 The ingestion worker runs it automatically at start-up and then every 24 hours. To run it by hand (postgres mode):
