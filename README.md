@@ -1,6 +1,6 @@
-# BucksLink — Read-only Telegram Signal Observatory
+# BucksLink — Telegram Signal Observatory
 
-BucksLink (previously referred to as PipSync in early specifications) is a staged, non-executing observatory for explicitly allowlisted Telegram sources, inspired by the publicly documented functionality of the PipSync reference product. **It cannot connect to MT5, submit an order, modify an order, close an order, or call AI services.** It supports a synthetic fixture mode and a PostgreSQL-backed read-only persistence mode; neither performs Telegram authorization.
+BucksLink is a staged, non-executing observatory for explicitly allowlisted Telegram sources, inspired by the publicly documented functionality of the PipSync reference product. **It cannot connect to MT5, submit an order, modify an order, close an order, or call AI services.** It supports a synthetic fixture mode and a PostgreSQL-backed read-only persistence mode; neither performs Telegram authorization.
 
 ## Repository layout
 
