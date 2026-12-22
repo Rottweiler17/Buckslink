@@ -60,11 +60,18 @@ export class SignalContextResolver {
     if (rootSignalForThisMessage) {
       // Message edit scenario on root signal
       const updatedVersion = rootSignalForThisMessage.version + 1;
+      // An edit that leaves the entry alone (a new TP, a typo) keeps the decision made on arrival.
+      const previous = rootSignalForThisMessage;
+      const sameEntry = previous.entrySpecification.type === observation.entry.type
+        && previous.entrySpecification.price === observation.entry.price
+        && previous.direction === observation.direction
+        && previous.instrument === observation.instrument;
+      const decision = sameEntry ? previous.entrySpecification.decision : undefined;
       const updatedSignal: StoredSignal = {
         ...rootSignalForThisMessage,
         instrument: observation.instrument ?? rootSignalForThisMessage.instrument,
         direction: observation.direction ?? rootSignalForThisMessage.direction,
-        entrySpecification: observation.entry,
+        entrySpecification: { ...observation.entry, ...(decision ? { decision } : {}) },
         stopLoss: observation.stopLoss ?? rootSignalForThisMessage.stopLoss,
         takeProfitLevels: observation.takeProfits.length > 0
           ? observation.takeProfits

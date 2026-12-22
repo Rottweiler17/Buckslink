@@ -1578,6 +1578,14 @@ body {
 }
 
 /* ---------- Per-channel entry rule (signal accuracy step 2) ---------- */
+.entry-decided {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
 .entry-rule {
   display: block;
   margin-top: 4px;

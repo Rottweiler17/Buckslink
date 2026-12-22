@@ -151,7 +151,9 @@ npm run dev:listener
 
 ## Price feed check (Tiingo)
 
-Put the key in `.env` as `TIINGO_API_KEY`, then run `npm run prices:check` (about 50 seconds; market hours only). It reports price age and problems, and saves nothing. Not connected to signals yet: see [price-feed-step1-test-report.md](price-feed-step1-test-report.md).
+Put the key in `.env` as `TIINGO_API_KEY`, then run `npm run prices:check` (about 50 seconds; market hours only). It reports price age and problems, and saves nothing.
+
+To decide limit or market for new price-only signals, also set `PRICE_FEED_ENABLED=true` and restart the listener. It logs `prices.enabled`, then `entry.decided` per signal. See [price-feed-step2-connect-report.md](price-feed-step2-connect-report.md).
 
 ## Retention job (90 days)
 

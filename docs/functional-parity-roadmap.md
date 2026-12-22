@@ -37,7 +37,7 @@ Repository milestone numbers differ from `Project.md` §16 (see [ADR-002](decisi
 | M5A: Telegram connection and channel discovery | 4 (connection and source picker only) | **✅ Closed 2026-12-17.** The real-account test passed. See [milestone-5a-status.md](milestone-5a-status.md). |
 | M5B: Telegram message ingestion | 4 | **✅ Closed 2026-12-21.** It provides a listen-only worker, bounded catch-up, deletion handling and 90-day retention, plus live status in `/health` and the dashboard. The owner's live test passed. See [milestone-5b-closeout-report.md](milestone-5b-closeout-report.md). |
 
-**Signal accuracy** (after 5B): step 1 measured, step 2 added per-channel entry styles, and [step 3](signal-accuracy-step3-evaluation-report.md) added a labelled evaluation set and parser fixes (2026-12-22).
+**Signal accuracy** (after 5B): step 1 measured, step 2 added per-channel entry styles, and [step 3](signal-accuracy-step3-evaluation-report.md) added a labelled evaluation set and parser fixes (2026-12-22). A [live price feed](price-feed-step2-connect-report.md) now decides limit or market for new price-only signals (off by default).
 
 ## Next milestone
 

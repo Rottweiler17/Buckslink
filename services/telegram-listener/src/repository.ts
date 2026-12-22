@@ -1,5 +1,5 @@
 import type { SourceInput, TelegramMessageEvent } from '../../../packages/contracts/src/telegram.js';
-import type { EntryStyle, SignalRevisionRecord, StoredSignal } from '../../../packages/contracts/src/signal.js';
+import type { Direction, EntryDecision, EntryStyle, SignalRevisionRecord, StoredSignal } from '../../../packages/contracts/src/signal.js';
 import type { AuthSession, UserSummary, Workspace, WorkspaceRole } from '../../../packages/contracts/src/auth.js';
 import type { DiscoveredChannel, TelegramConnectionStatus } from '../../../packages/contracts/src/telegram-discovery.js';
 import type { IngestionChatStatus, IngestionGap } from '../../../packages/contracts/src/telegram-ingestion.js';
@@ -119,6 +119,11 @@ export interface ObservatoryRepository {
   listSources?(limit?: number, workspaceId?: string): Promise<StoredSource[]>;
   /** Sets one chat's entry style. Returns undefined if the workspace has no such source. */
   setSourceEntryStyle?(workspaceId: string, telegramChatId: string, entryStyle: EntryStyle): Promise<StoredSource | undefined>;
+  /**
+   * Saves the LIMIT/MARKET decision for an AT_PRICE signal, once. Returns false if the signal is gone,
+   * already decided, or its entry or direction changed while the price was being fetched.
+   */
+  saveEntryDecision?(workspaceId: string, signalId: string, expected: { direction: Direction; price: string }, decision: EntryDecision): Promise<boolean>;
   ingest(event: TelegramMessageEvent, workspaceId?: string): Promise<IngestedMessage | undefined>;
   listMessages(limit: number, workspaceId?: string): Promise<StoredMessage[]>;
   listSignals(limit?: number, workspaceId?: string): Promise<StoredSignal[]>;

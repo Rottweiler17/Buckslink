@@ -44,6 +44,9 @@ const configurationSchema = z.object({
   TRUST_PROXY: envBoolean(false),
   // Milestone 5B kill switch (ADR-003 §6): the ingestion worker exits immediately unless this is true.
   TELEGRAM_INGESTION_ENABLED: envBoolean(false),
+  // Live prices for price-only signals (used by the ingestion worker only). Off by default.
+  PRICE_FEED_ENABLED: envBoolean(false),
+  TIINGO_API_KEY: z.string().trim().optional(),
 }).superRefine((configuration, context) => {
   if (configuration.PIPSYNC_MODE === 'postgres' && !configuration.DATABASE_URL) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['DATABASE_URL'], message: 'DATABASE_URL is required in postgres mode.' });

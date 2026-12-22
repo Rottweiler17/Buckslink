@@ -32,6 +32,8 @@ import {
   type ObservatoryRepository,
   type StoredSource,
 } from './repository.js';
+import { DEFAULT_ENTRY_STYLE, type StoredSignal } from '../../../packages/contracts/src/signal.js';
+import type { EntryDecider } from '../../market-data/src/entry-decider.js';
 import type { ITelegramUpdateSource } from './telegram-update-source.js';
 
 /** Telegram codes meaning the session itself is no longer usable: stop, do not retry. */
@@ -55,6 +57,8 @@ export interface IngestionWorkerOptions {
   repository: ObservatoryRepository;
   sessionCrypto: TelegramSessionCrypto;
   createUpdateSource: () => ITelegramUpdateSource;
+  /** Decides LIMIT or MARKET for price-only signals from a live price. Absent: they stay undecided. */
+  entryDecider?: EntryDecider;
   /** Injectable clock and randomness for deterministic tests. */
   now?: () => number;
   random?: () => number;
@@ -79,7 +83,7 @@ export interface WorkspaceIngestStats {
 }
 
 type QueuedEvent = { update: RawTelegramUpdate } | { mark: SequenceMark };
-type ResolvedOptions = Required<Omit<IngestionWorkerOptions, 'log'>> & { log: NonNullable<IngestionWorkerOptions['log']> };
+type ResolvedOptions = Required<Omit<IngestionWorkerOptions, 'log' | 'entryDecider'>> & { entryDecider?: EntryDecider; log: NonNullable<IngestionWorkerOptions['log']> };
 
 /** Ingestion for one workspace's Telegram account. */
 class WorkspaceIngestor {
@@ -90,6 +94,7 @@ class WorkspaceIngestor {
   private allowlist = new Allowlist([]);
   private sources: StoredSource[] = [];
   private queue: Promise<void> = Promise.resolve();
+  private readonly deciding = new Set<Promise<void>>();
   private attempt = 0;
   private retryAt = 0;
   private connectedAt = 0;
@@ -432,11 +437,39 @@ class WorkspaceIngestor {
       }
       if (stored.operation === 'duplicate') this.stats.duplicates += 1;
       else this.stats.stored += 1;
+      if (stored.operation !== 'duplicate' && stored.signal) this.decideEntry(stored.signal, stored.message.messageAt);
       await this.opts.repository.recordIngestCheckpoint?.(stored.message.sourceId, result.event.telegramMessageId, result.event.messageAt);
     } catch (error) {
       this.stats.failures += 1;
       this.opts.log('ingest.store_failed', { workspaceId: this.workspaceId, code: (error as { code?: string })?.code ?? (error instanceof Error ? error.name : 'unknown') });
     }
+  }
+
+  /** Runs beside the queue: a slow price must never delay storing the next message. */
+  private decideEntry(signal: StoredSignal, messageAt: string): void {
+    const { entryDecider, repository } = this.opts;
+    const { direction, instrument, entrySpecification: entry } = signal;
+    if (!entryDecider || !repository.saveEntryDecision || signal.lastActionType !== 'ENTRY') return;
+    if (entry.type !== 'AT_PRICE' || !entry.price || entry.decision || !direction) return;
+    const style = this.sources.find((s) => s.id === signal.sourceId)?.entryStyle ?? DEFAULT_ENTRY_STYLE;
+    const price = entry.price;
+    const work = (async () => {
+      try {
+        const decision = await entryDecider.decide({ instrument, direction, entry, style, messageAt });
+        if (!decision) return;
+        const saved = await repository.saveEntryDecision!(this.workspaceId, signal.id, { direction, price }, decision);
+        this.opts.log('entry.decided', { workspaceId: this.workspaceId, outcome: decision.reason ?? decision.orderType, saved });
+      } catch (error) {
+        this.opts.log('entry.decision_failed', { workspaceId: this.workspaceId, code: (error as { code?: string })?.code ?? (error instanceof Error ? error.name : 'unknown') });
+      }
+    })();
+    this.deciding.add(work);
+    void work.finally(() => this.deciding.delete(work));
+  }
+
+  /** Waits for price decisions still in progress (each is bounded by the price feed's timeout). */
+  async settleDecisions(): Promise<void> {
+    await Promise.all(this.deciding);
   }
 
   /** Waits until all queued updates have been processed (used by tests and shutdown). */
@@ -466,6 +499,7 @@ class WorkspaceIngestor {
     await this.stopSource();
     this.releaseHeld();
     await this.drain();
+    await this.settleDecisions();
     if (finalStatus) await this.persistState(); // after disconnect the row is gone: nothing to save
     if (finalStatus) await this.setStatus(finalStatus, finalStatus === 'ERROR' ? this.errorCode : undefined);
     if (this.releaseLock) {
@@ -485,6 +519,7 @@ export class IngestionWorker {
       repository: options.repository,
       sessionCrypto: options.sessionCrypto,
       createUpdateSource: options.createUpdateSource,
+      entryDecider: options.entryDecider,
       now: options.now ?? Date.now,
       random: options.random ?? Math.random,
       log: options.log ?? (() => {}),
@@ -544,7 +579,7 @@ export class IngestionWorker {
   }
 
   async drain(): Promise<void> {
-    await Promise.all([...this.ingestors.values()].map((i) => i.drain()));
+    await Promise.all([...this.ingestors.values()].map(async (i) => { await i.drain(); await i.settleDecisions(); }));
   }
 
   /** Graceful stop: disconnect, finish queued updates, mark STOPPED, release locks. */

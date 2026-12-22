@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomUUID } from 'node:crypto';
 import { ZodError, z } from 'zod';
 import { parseSignal } from '../../signal-engine/src/parser.js';
-import { resolveEntryOrder } from '../../signal-engine/src/entry-resolver.js';
+import { describeStoredEntry, resolveEntryOrder } from '../../signal-engine/src/entry-resolver.js';
 import { DEFAULT_ENTRY_STYLE, ENTRY_STYLES, type EntryStyle } from '../../../packages/contracts/src/signal.js';
 import { DeterministicRiskEvaluator } from '../../risk-engine/src/risk-evaluator.js';
 import { DEFAULT_INSTRUMENTS } from '../../risk-engine/src/instruments.js';
@@ -360,6 +360,7 @@ export function createObservatoryApi(
     TELEGRAM_SESSION_ENCRYPTION_KEY: options.TELEGRAM_SESSION_ENCRYPTION_KEY ?? DEFAULT_TELEGRAM_SESSION_KEY,
     TRUST_PROXY: options.TRUST_PROXY ?? false,
     TELEGRAM_INGESTION_ENABLED: options.TELEGRAM_INGESTION_ENABLED ?? false,
+    PRICE_FEED_ENABLED: false, // used by the ingestion worker only
   };
   const loginRateLimiter = rateLimiterOverride ?? new InMemoryRateLimiter();
   const telegramAuthRateLimiter = new InMemoryRateLimiter();
@@ -1324,7 +1325,7 @@ export function createObservatoryApi(
         const styles = await entryStylesBySource(auth.workspaceId);
         return send(200, messages.map((message) => {
           const signal = parseSignal(message.content, message.telegramMessageId);
-          // Rule in words only: there is no live price feed, so nothing is resolved here.
+          // Rule in words only. The decision made on arrival belongs to the signal (/api/signals).
           const entryResolution = signal.direction
             ? resolveEntryOrder({ direction: signal.direction, entry: signal.entry, style: styles.get(message.sourceId) })
             : undefined;
@@ -1353,7 +1354,7 @@ export function createObservatoryApi(
         const styles = await entryStylesBySource(auth.workspaceId);
         return send(200, signals.map((signal) => ({
           ...signal,
-          entryResolution: resolveEntryOrder({ direction: signal.direction, entry: signal.entrySpecification, style: styles.get(signal.sourceId) }),
+          entryResolution: describeStoredEntry({ direction: signal.direction, entry: signal.entrySpecification, style: styles.get(signal.sourceId) }),
         })));
       } catch (error) {
         reportStorageFailure(error);

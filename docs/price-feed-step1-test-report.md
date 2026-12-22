@@ -1,6 +1,6 @@
 # Live price feed, step 1: Tiingo test (completion report, 2026-12-22)
 
-**Result:** the free plan is fresh enough for the entry rule. **Not connected to signals yet.**
+**Result:** the free plan is fresh enough for the entry rule. Connected afterwards: see [step 2](price-feed-step2-connect-report.md).
 
 ## Live test (Tuesday, about 07:10 UTC, market open)
 Six requests, 9 seconds apart, for four symbols. "Fresh" means at most 60 seconds old.

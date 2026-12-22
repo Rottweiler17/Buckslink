@@ -64,6 +64,13 @@ interface EntryResolution {
   price?: string;
   explicit: boolean;
   rule: string;
+  decidedAt?: string;
+}
+
+/** "SELL LIMIT at 104.440" once decided from the live price; undefined while there is only a rule. */
+function decidedEntry(resolution: EntryResolution | undefined, direction: string | undefined): string | undefined {
+  if (!resolution?.decidedAt || resolution.orderType === 'UNRESOLVED' || !direction) return undefined;
+  return resolution.orderType === 'LIMIT' ? `${direction} LIMIT at ${resolution.price}` : `${direction} at MARKET`;
 }
 
 const ENTRY_STYLE_LABEL: Record<EntryStyle, { label: string; help: string }> = {
@@ -1106,9 +1113,13 @@ export default function ObservatoryDashboard() {
                           <span className="target-value">
                             {entryLabel(sig.entrySpecification)}
                           </span>
+                          {decidedEntry(sig.entryResolution, sig.direction) && (
+                            <span className="entry-decided">{decidedEntry(sig.entryResolution, sig.direction)}</span>
+                          )}
                           {sig.entryResolution && !sig.entryResolution.explicit && (
                             <span className="entry-rule" title={ENTRY_STYLE_LABEL[sig.entryResolution.style].help}>
                               {ENTRY_STYLE_LABEL[sig.entryResolution.style].label}: {sig.entryResolution.rule}
+                              {sig.entryResolution.decidedAt && ` Checked at ${formatTimestamp(sig.entryResolution.decidedAt)}.`}
                             </span>
                           )}
                         </div>
@@ -1467,9 +1478,19 @@ export default function ObservatoryDashboard() {
                                 <small style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
                                   ({signal.entry.type === 'AT_PRICE' ? 'AT PRICE' : signal.entry.type})
                                 </small>
-                                {msg.entryResolution && !msg.entryResolution.explicit && (
-                                  <span className="entry-rule">{msg.entryResolution.rule}</span>
-                                )}
+                                {(() => {
+                                  // The decision made on arrival belongs to the signal this message started.
+                                  const started = signals.find((s) => s.sourceId === msg.sourceId && s.rootTelegramMessageId === msg.telegramMessageId);
+                                  const resolution = started?.entryResolution ?? msg.entryResolution;
+                                  if (!resolution || resolution.explicit) return null;
+                                  const decided = decidedEntry(resolution, signal.direction);
+                                  return (
+                                    <>
+                                      {decided && <span className="entry-decided">{decided}</span>}
+                                      <span className="entry-rule">{resolution.rule}</span>
+                                    </>
+                                  );
+                                })()}
                               </span>
                             ) : signal?.entry?.type && signal.entry.type !== 'UNKNOWN' ? (
                               <span>{signal.entry.type}</span>
