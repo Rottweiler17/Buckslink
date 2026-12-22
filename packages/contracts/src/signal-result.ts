@@ -25,6 +25,12 @@ export interface SignalResult {
   tpTotal: number;
   enteredAt?: string;
   finishedAt?: string;
+  /**
+   * Result as a multiple of the amount risked at entry: -1 is a full stop-loss, +2 is twice the risk.
+   * With several take-profits the position is assumed to be split equally between them.
+   * Absent while running, and when the outcome is unknown.
+   */
+  resultR?: number;
   /** Why it was NOT_CHECKED, or a code that explains the status. */
   reason?: string;
   /** Price data was missing for a while, so a touch could have been missed. */
@@ -56,6 +62,9 @@ export interface ChannelResultSummary {
   other: number;
   /** wins / (wins + losses), in percent. Absent when nothing has finished. */
   winRatePercent?: number;
+  /** Sum of resultR over the signals that have one, and how many those are. */
+  netR?: number;
+  countedR: number;
 }
 
 export interface SignalResultsResponse {

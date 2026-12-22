@@ -148,9 +148,25 @@ test('results: channel summary, one price fetch per symbol, none for unusable si
   ];
   const out = await buildSignalResults({ signals, sources: [{ id: 'source-1', displayTitle: 'Invented' }], history, days: 7, now: T0 + 60 * MIN });
   assert.deepEqual(asked.sort(), ['EURUSD', 'GBPUSD']);
-  assert.deepEqual(out.channels, [{ sourceId: 'source-1', title: 'Invented', signals: 4, wins: 1, losses: 1, running: 0, other: 2, winRatePercent: 50 }]);
+  assert.deepEqual(out.channels, [{ sourceId: 'source-1', title: 'Invented', signals: 4, wins: 1, losses: 1, running: 0, other: 2, countedR: 2, netR: 0, winRatePercent: 50 }]);
   assert.deepEqual(out.results.map((r) => r.reason).filter(Boolean).sort(), ['NO_STOP_LOSS', 'RATE_LIMITED']);
   assert.doesNotMatch(JSON.stringify(out), /"(open|high|low|close|bars)"/, 'no prices in the answer');
+});
+
+test('results in R: stop, targets in equal parts, breakeven, gaps, closes and expiry', () => {
+  const r = (t: SignalTrack, rows: Array<[number, number, number, number]>, now?: number) => run(t, bars(rows), now).resultR;
+  const start: [number, number, number, number] = [100, 101, 99, 100];
+  assert.equal(r(track('BUY', market, '95', ['110']), [start, [100, 111, 100, 110]]), 2);
+  assert.equal(r(track('SELL', market, '105', ['90']), [start, [100, 106, 100, 105]]), -1);
+  assert.equal(r(track('BUY', market, '95', ['105', '115']), [start, [100, 106, 100, 105], [105, 105, 94, 95]]), 0, 'half +1, half -1');
+  assert.equal(r(track('BUY', market, '95', ['110'], [{ at: T0 + MIN, breakeven: true }]), [start, [100, 103, 99, 99]]), 0);
+  assert.equal(r(track('BUY', market, '95', ['110']), [start, [90, 91, 89, 90]]), -2, 'opened beyond the stop');
+  assert.equal(r(track('BUY', market, '95', ['110'], [{ at: T0 + MIN, close: true }]), [start, [103, 104, 103, 104]]), 0.6);
+  assert.equal(r(track('SELL', market, '105', ['80']), [[100, 101, 98, 99]], T0 + 8 * DAY), 0.2);
+  // The risk is what was risked at entry, even if the stop is widened later.
+  assert.equal(r(track('BUY', market, '95', ['110'], [{ at: T0 + MIN, stopLoss: '90' }]), [start, [100, 100, 89, 90]]), -2);
+  assert.equal(r(track('BUY', market, '95', ['110']), [start]), undefined, 'still open');
+  assert.equal(r(track('BUY', market, '95', ['105']), [start, [100, 106, 94, 100]]), undefined, 'unclear');
 });
 
 test('limit or market: from the price just after posting, for every direction and style', () => {

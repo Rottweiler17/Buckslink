@@ -77,12 +77,16 @@ function summarize(results: readonly SignalResultRow[], sources: ReadonlyMap<str
   const channels = new Map<string, ChannelResultSummary>();
   for (const row of results) {
     const channel = channels.get(row.sourceId)
-      ?? { sourceId: row.sourceId, title: sources.get(row.sourceId)?.displayTitle ?? 'Unknown channel', signals: 0, wins: 0, losses: 0, running: 0, other: 0 };
+      ?? { sourceId: row.sourceId, title: sources.get(row.sourceId)?.displayTitle ?? 'Unknown channel', signals: 0, wins: 0, losses: 0, running: 0, other: 0, countedR: 0 };
     channel.signals += 1;
     if (row.verdict === 'WIN') channel.wins += 1;
     else if (row.verdict === 'LOSS') channel.losses += 1;
     else if (row.status === 'OPEN' || row.status === 'WAITING') channel.running += 1;
     else channel.other += 1;
+    if (row.resultR !== undefined) {
+      channel.netR = Math.round(((channel.netR ?? 0) + row.resultR) * 100) / 100;
+      channel.countedR += 1;
+    }
     channels.set(row.sourceId, channel);
   }
   return [...channels.values()]

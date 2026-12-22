@@ -8,6 +8,7 @@
  *   signal was already filled is ignored: a later edit cannot rewrite history.
  * - If one bar touches both the stop-loss and the next take-profit, the order is unknown: UNCLEAR.
  * - Bars are mid prices, so the spread is not included.
+ * - R: equal parts per take-profit; parts not at target exit at the stop, or at the price when closed or expired.
  */
 import { DEFAULT_ENTRY_STYLE, type Direction, type EntrySpecification, type EntryStyle, type StoredSignal, type TargetChange } from '../../../packages/contracts/src/signal.js';
 import type { SignalResult, SignalResultStatus, SignalVerdict } from '../../../packages/contracts/src/signal-result.js';
@@ -120,6 +121,8 @@ export function evaluateSignal(track: SignalTrack, allBars: readonly PriceBar[],
   let breakeven = false;
   let filled: number | undefined; // sign-adjusted entry price
   let tpHits = 0;
+  let risk: number | undefined; // entry to stop-loss, fixed at entry
+  let lastPrice = 0; // sign-adjusted
   let enteredAt: string | undefined;
 
   // Working with a sign turns every SELL into a BUY, so each rule below is written once.
@@ -129,10 +132,19 @@ export function evaluateSignal(track: SignalTrack, allBars: readonly PriceBar[],
     let verdict: SignalVerdict = 'NONE';
     if (tpHits > 0) verdict = 'WIN';
     else if (status === 'SL_HIT' && !breakeven && !(filled !== undefined && stopLoss !== undefined && sign() * stopLoss >= filled)) verdict = 'LOSS';
+    let resultR: number | undefined;
+    if (filled !== undefined && risk !== undefined && ['TP_HIT', 'SL_HIT', 'CLOSED_BY_CHANNEL', 'EXPIRED'].includes(status)) {
+      const s = sign();
+      // A price that opened beyond the stop exits there, not at the stop.
+      const exit = status === 'SL_HIT' ? Math.min(s * stopLoss!, lastPrice) : lastPrice;
+      const parts = targets.map((t, i) => (i < tpHits ? s * t : exit) - filled!);
+      resultR = Math.round((parts.reduce((sum, p) => sum + p, 0) / parts.length / risk) * 100) / 100;
+    }
     const gap = status !== 'NOT_CHECKED' && hasGap(bars.filter((b) => at === undefined || b.start <= at), track.postedAt, at ?? until);
     return {
       status, verdict, tpHits, tpTotal: targets.length,
       ...(enteredAt ? { enteredAt } : {}), ...(at !== undefined ? { finishedAt: isoAt(at) } : {}),
+      ...(resultR !== undefined ? { resultR } : {}),
       ...(reason ? { reason } : {}), ...(gap ? { dataGap: true } : {}),
     };
   };
@@ -183,6 +195,7 @@ export function evaluateSignal(track: SignalTrack, allBars: readonly PriceBar[],
 
   let missingReason = missing();
   for (const bar of bars) {
+    lastPrice = sign() * bar.open;
     for (; next < changes.length && changes[next].at <= bar.start; next += 1) {
       const ended = apply(changes[next]);
       if (ended) return ended;
@@ -192,6 +205,7 @@ export function evaluateSignal(track: SignalTrack, allBars: readonly PriceBar[],
 
     const s = sign();
     const open = s * bar.open;
+    lastPrice = open;
     const high = s === 1 ? bar.high : -bar.low;
     const low = s === 1 ? bar.low : -bar.high;
     const close = s * bar.close;
@@ -217,6 +231,7 @@ export function evaluateSignal(track: SignalTrack, allBars: readonly PriceBar[],
       }
       enteredAt = isoAt(bar.start);
       if (stop >= filled || goals[0] <= filled) return finish('NOT_CHECKED', undefined, 'LEVELS_ALREADY_PASSED');
+      risk = filled - stop;
     } else if (open <= stop) {
       return finish('SL_HIT', bar.start); // opened beyond the stop: nothing else could come first
     }
@@ -237,6 +252,7 @@ export function evaluateSignal(track: SignalTrack, allBars: readonly PriceBar[],
       while (tpHits < goals.length && reach >= goals[tpHits]) tpHits += 1;
       if (tpHits >= goals.length) return finish('TP_HIT', bar.start);
     }
+    lastPrice = close;
   }
 
   // Updates posted after the last bar (for example while the market is closed).

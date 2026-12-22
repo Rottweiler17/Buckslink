@@ -8,7 +8,9 @@ Run the commands in the README with `PIPSYNC_MODE=fixture` (the default). The AP
 
 After provisioning PostgreSQL, set `PIPSYNC_MODE=postgres` and `DATABASE_URL` in `.env`. The API loads `.env` locally.
 
-Apply **all eight** migrations **in order** with a PostgreSQL client. There is no migration runner or ledger yet.
+Apply **all eight** migrations **in order** with a PostgreSQL client. 
+
+**Or use the runner:** `npm run db:status` shows the state, and `npm run db:migrate` applies pending migrations. A database migrated by hand needs `npm run db:record` once first. See [results-r-and-migration-runner-report.md](results-r-and-migration-runner-report.md). By hand:
 
 ```powershell
 psql $env:DATABASE_URL -f database/migrations/001_initial_observatory.sql

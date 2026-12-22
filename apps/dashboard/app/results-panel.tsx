@@ -19,6 +19,7 @@ interface ResultRow {
   tpHits: number;
   tpTotal: number;
   finishedAt?: string;
+  resultR?: number;
   reason?: string;
   dataGap?: boolean;
 }
@@ -27,7 +28,7 @@ interface ResultsResponse {
   checkedAt: string;
   days: number;
   trackingDays: number;
-  channels: Array<{ sourceId: string; title: string; signals: number; wins: number; losses: number; running: number; other: number; winRatePercent?: number }>;
+  channels: Array<{ sourceId: string; title: string; signals: number; wins: number; losses: number; running: number; other: number; winRatePercent?: number; netR?: number; countedR: number }>;
   results: ResultRow[];
 }
 
@@ -68,6 +69,9 @@ function describe(row: ResultRow): string {
 }
 
 const VERDICT = { WIN: { label: 'WIN', className: 'result-win' }, LOSS: { label: 'LOSS', className: 'result-loss' }, NONE: { label: '–', className: 'result-none' } };
+/** "+1.5R", "-1R": multiples of the amount risked. */
+const inR = (value: number): string => `${value > 0 ? '+' : ''}${Number(value.toFixed(1))}R`;
+const rClass = (value: number): string => (value > 0 ? 'result-win' : value < 0 ? 'result-loss' : 'result-none');
 const when = (iso: string): string => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 /** Results live only in this page's memory: the price provider's free plan does not allow saving them. */
@@ -135,10 +139,11 @@ export function ResultsPanel({ results }: { results: ReturnType<typeof useSignal
           <p className="results-note">
             Last {data.days} days, checked {when(data.checkedAt)}. A win means the first take-profit was reached before the stop-loss.
             Each signal is followed for {data.trackingDays} days. Spread is not included.
+            R is the amount risked: -1R is a full stop-loss, +2R is twice the risk. Several targets count as equal parts.
           </p>
           <div className="tg-table-wrapper">
             <table className="tg-table">
-              <thead><tr><th>Channel</th><th>Win rate</th><th>Wins</th><th>Losses</th><th>Running</th><th>Not counted</th></tr></thead>
+              <thead><tr><th>Channel</th><th>Win rate</th><th>Net result</th><th>Wins</th><th>Losses</th><th>Running</th><th>Not counted</th></tr></thead>
               <tbody>
                 {data.channels.map((c) => (
                   <tr key={c.sourceId}>
@@ -147,6 +152,7 @@ export function ResultsPanel({ results }: { results: ReturnType<typeof useSignal
                       {c.winRatePercent === undefined ? '–' : `${c.winRatePercent}%`}
                       {c.winRatePercent !== undefined && c.wins + c.losses < FEW_RESULTS && <span className="results-few"> too few to judge</span>}
                     </td>
+                    <td>{c.netR === undefined ? '–' : <><span className={rClass(c.netR)}>{inR(c.netR)}</span><span className="results-few"> from {c.countedR}</span></>}</td>
                     <td>{c.wins}</td><td>{c.losses}</td><td>{c.running}</td><td>{c.other}</td>
                   </tr>
                 ))}
@@ -162,7 +168,7 @@ export function ResultsPanel({ results }: { results: ReturnType<typeof useSignal
                     <td>{when(row.postedAt)}</td>
                     <td>{titles.get(row.sourceId)}</td>
                     <td>{row.instrument ?? '?'} {row.direction ?? ''} {row.entryOrder ?? ''}</td>
-                    <td><span className={VERDICT[row.verdict].className}>{VERDICT[row.verdict].label}</span></td>
+                    <td><span className={VERDICT[row.verdict].className}>{VERDICT[row.verdict].label}</span>{row.resultR !== undefined && <span className={rClass(row.resultR)}> {inR(row.resultR)}</span>}</td>
                     <td>
                       {describe(row)}{row.finishedAt && ` (${when(row.finishedAt)})`}
                       {row.dataGap && <span className="results-few"> Some price data was missing.</span>}

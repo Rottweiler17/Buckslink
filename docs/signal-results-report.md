@@ -29,7 +29,7 @@ The win definition, the 7 days and the range rule are defaults chosen for this v
 
 ## Limits
 - Prices are mid prices from Tiingo, without spread. A broker's result can differ when a level is only just touched.
-- A win rate is not profit: it ignores how far away the target and stop are. Under 20 finished signals it is marked "too few to judge".
+- A win rate is not profit, so the tab also shows the [net result in R](results-r-and-migration-runner-report.md). Under 20 finished signals it is marked "too few to judge".
 - Results use at most 30 of the free plan's 50 requests an hour. Four consecutive days of one symbol cost one request.
 - Indices such as US30 are not covered. Holiday closures may show "some price data was missing".
 - Signals removed by the 90-day retention job cannot be checked.

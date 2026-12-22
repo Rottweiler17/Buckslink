@@ -1,6 +1,6 @@
 # Data model
 
-*Updated 2026-12-22. Source of truth: `database/migrations/001`–`008`, applied in numeric order. There is no migration ledger table, so the applied state must be checked by inspecting the schema (see [runbooks.md](runbooks.md)).*
+*Updated 2026-12-22. Source of truth: `database/migrations/001`–`008`, applied in numeric order. `npm run db:status` shows the applied state. The runner's own table, `schema_migrations`, exists only after `db:record` or `db:migrate` has run (see [results-r-and-migration-runner-report.md](results-r-and-migration-runner-report.md)).*
 
 ## Tables (13)
 

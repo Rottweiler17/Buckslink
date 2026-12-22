@@ -41,7 +41,7 @@ Repository milestone numbers differ from `Project.md` §16 (see [ADR-002](decisi
 
 **Signal results** (2026-12-22): the [Signal Results tab](signal-results-report.md) works out take-profit or stop-loss outcomes and a win rate per channel, and LIMIT or MARKET for price-only signals, on demand and without saving anything.
 
-**Signal updates** (2026-12-22): follow-up messages are [read more accurately](signal-updates-report.md), including take-profit changes.
+**Signal updates** (2026-12-22): follow-up messages are [read more accurately](signal-updates-report.md), including take-profit changes. Results also show the [net result in R](results-r-and-migration-runner-report.md).
 
 ## Next milestone
 
