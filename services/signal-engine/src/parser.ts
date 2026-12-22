@@ -7,7 +7,8 @@ import type {
 } from '../../../packages/contracts/src/signal.js';
 
 const priceRegex = '(\\d+(?:\\.\\d+)?)';
-const priceRangeRegex = new RegExp(`\\b${priceRegex}\\s*[-–—/]\\s*${priceRegex}\\b`);
+/** Rejects a number that is a distance or a percentage ("SL 40 pips", "risk 2%") or a target number ("TP1 HIT"), not a price. */
+const notDistance = '(?![\\d.]*\\s*(?:PIPS?|POINTS?|PTS|HIT|REACHED|%))';
 
 const instrumentAliases: Record<string, string> = {
   GOLD: 'XAUUSD',
@@ -27,19 +28,125 @@ function normalizeInstrument(raw: string): string {
   return instrumentAliases[upper] ?? upper;
 }
 
-function parseEntryRange(text: string): { range: PriceRange; span: string } | undefined {
-  const match = text.match(priceRangeRegex);
-  if (match && match[1] && match[2]) {
-    const min = Number(match[1]) <= Number(match[2]) ? match[1] : match[2];
-    const max = Number(match[1]) <= Number(match[2]) ? match[2] : match[1];
-    return { range: { min, max }, span: match[0] };
+const currencyCodes = new Set(['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD', 'SGD', 'HKD', 'NOK', 'SEK', 'DKK', 'PLN', 'ZAR', 'MXN', 'TRY', 'CNH', 'XAU', 'XAG', 'BTC', 'ETH']);
+
+/** A listed symbol or alias, or any pair of known codes; a broker suffix such as ".m" is allowed. */
+function isKnownInstrument(raw: string): boolean {
+  const symbol = normalizeInstrument(raw.replace(/[._][A-Za-z]{1,4}$/, ''));
+  return knownInstruments.has(symbol)
+    || (symbol.length === 6 && currencyCodes.has(symbol.slice(0, 3)) && currencyCodes.has(symbol.slice(3)));
+}
+
+/** Words that can follow BUY/SELL in capitals but are never a symbol. */
+const notSymbols = new Set(['NOW', 'MARKET', 'LIMIT', 'STOP', 'LOSS', 'SL', 'TP', 'TAKE', 'PROFIT', 'ENTRY', 'PRICE', 'ZONE', 'AREA', 'AT', 'CMP', 'ORDER', 'SIGNAL', 'SETUP', 'TRADE', 'THE', 'OUR', 'VIP', 'AND', 'OR', 'BUY', 'SELL', 'AGAIN', 'MORE', 'ONLY']);
+
+/** Writes prices and pairs one way: "2,650.50" -> "2650.50", "EUR/USD" -> "EURUSD", "#XAUUSD" -> "XAUUSD". */
+function normalizeNotation(text: string): string {
+  return text
+    .replace(/(?<![\d.,])([1-9]\d{0,2}(?:,\d{3})+)(?!,?\d)/g, (match) => match.replace(/,/g, ''))
+    .replace(/\b([A-Za-z]{3})\s?\/\s?([A-Za-z]{3})\b/g, (match, a: string, b: string) =>
+      currencyCodes.has(a.toUpperCase()) && currencyCodes.has(b.toUpperCase()) ? `${a}${b}` : match)
+    .replace(/[#$](?=[A-Za-z])/g, '');
+}
+
+type Modifier = 'MARKET' | 'LIMIT' | 'STOP';
+interface EntryHeader {
+  direction: Direction;
+  instrument: string;
+  modifier?: Modifier;
+  /** Position just after the header: where an adjacent entry price would be. */
+  end: number;
+  span: string;
+}
+
+const modifierRegex = '(NOW|MARKET|CMP|LIMIT|STOP(?!\\s*-?\\s*LOSS))';
+const symbolRegex = '([A-Za-z][A-Za-z0-9._]*[A-Za-z0-9])';
+
+function toModifier(raw: string | undefined): Modifier | undefined {
+  const upper = raw?.toUpperCase();
+  if (!upper) return undefined;
+  return upper === 'LIMIT' || upper === 'STOP' ? upper : 'MARKET';
+}
+
+/**
+ * Finds "BUY [LIMIT] SYMBOL [NOW]" or "SYMBOL BUY [LIMIT]", or a direction whose symbol is on
+ * another line. Trading words in ordinary chat ("sell the rumour", "we will buy gold later") are
+ * rejected: a header needs an order type, an adjacent price or stated levels to back it up.
+ */
+function findEntryHeader(text: string, hasLevels: boolean): EntryHeader | undefined {
+  const build = (match: RegExpMatchArray, rawDirection: string, rawSymbol: string, rawModifier: string | undefined): EntryHeader => ({
+    direction: /^(?:BUY|LONG)$/i.test(rawDirection) ? 'BUY' : 'SELL',
+    instrument: normalizeInstrument(rawSymbol),
+    ...(rawModifier ? { modifier: toModifier(rawModifier) } : {}),
+    end: match.index! + match[0].length,
+    span: match[0],
+  });
+  const priceFollows = (header: EntryHeader) => adjacentPrice.test(text.slice(header.end));
+  const backed = (header: EntryHeader) => hasLevels || header.modifier !== undefined || priceFollows(header);
+
+  const directionFirst = new RegExp(`\\b(BUY|SELL|LONG|SHORT)(?:\\s+${modifierRegex})?\\s+${symbolRegex}\\b(?:\\s+${modifierRegex}\\b)?`, 'gi');
+  const symbolFirst = new RegExp(`\\b${symbolRegex}[\\s:|-]+(BUY|SELL|LONG|SHORT)\\b(?:\\s+${modifierRegex}\\b)?`, 'gi');
+  const directionMatches = [...text.matchAll(directionFirst)];
+
+  for (const match of directionMatches) {
+    if (!isKnownInstrument(match[3])) continue;
+    const header = build(match, match[1], match[3], match[2] ?? match[4]);
+    // "BUY GOLD" opening the message is an incomplete signal; the same words mid-sentence are chat.
+    const opensMessage = /^(?:BUY|SELL)$/i.test(match[1]) && !/[A-Za-z0-9]/.test(text.slice(0, match.index));
+    if (backed(header) || opensMessage) return header;
+  }
+  for (const match of text.matchAll(symbolFirst)) {
+    if (!isKnownInstrument(match[1])) continue;
+    const header = build(match, match[2], match[1], match[3]);
+    if (backed(header)) return header;
+  }
+  if (!hasLevels && directionMatches.length === 0) return undefined;
+  if (hasLevels) {
+    const alone = text.match(new RegExp(`\\b(BUY|SELL)\\b(?:\\s+${modifierRegex}\\b)?`, 'i'));
+    const symbol = findKnownInstrument(text);
+    if (alone && symbol) return build(alone, alone[1], symbol, alone[2]);
+  }
+  // A symbol not in the list (e.g. a stock) must be written in capitals.
+  for (const match of directionMatches) {
+    const symbol = match[3];
+    if (symbol.length < 3 || symbol !== symbol.toUpperCase() || notSymbols.has(symbol)) continue;
+    const header = build(match, match[1], symbol, match[2] ?? match[4]);
+    if (hasLevels || priceFollows(header)) return header;
   }
   return undefined;
 }
 
+function findKnownInstrument(text: string): string | undefined {
+  for (const [word] of text.matchAll(/\b[A-Za-z][A-Za-z0-9._]*[A-Za-z0-9]\b/g)) {
+    if (isKnownInstrument(word)) return normalizeInstrument(word);
+  }
+  return undefined;
+}
+
+const entryValue = `${priceRegex}\\b${notDistance}(?:[ \\t]*[-–—/][ \\t]*${priceRegex}\\b${notDistance})?`;
+const adjacentPrice = new RegExp(`^[\\s:|]*(?:(?:AT|CMP|ENTRY|PRICE|ZONE|AREA|AROUND|NEAR|FROM)\\b[\\s:-]*)*[@:]?\\s*${entryValue}`, 'i');
+const labelledPrice = new RegExp(`\\b(?:ENTRY|ENTER)(?:\\s+(?:PRICE|ZONE|AREA|POINT|LEVEL))?(?:\\s+AT)?\\s*[@:=-]*\\s*${entryValue}`, 'i');
+
+/** The stated entry price or range: right after the header, or on its own "Entry:" line. */
+function parseEntryValue(text: string, header: EntryHeader): { price: string; range?: PriceRange; span: string; unreadableRange?: boolean } | undefined {
+  const match = text.slice(header.end).match(adjacentPrice) ?? text.match(labelledPrice);
+  if (!match) return undefined;
+  const price = match[1];
+  let second = match[2];
+  const span = match[0].trim();
+  if (!second) return { price, span };
+  // Shorthand: "2650-55" means 2650-2655.
+  if (/^\d+$/.test(second) && /^\d+$/.test(price) && second.length < price.length) {
+    second = price.slice(0, price.length - second.length) + second;
+    if (Number(second) <= Number(price)) return { price, span, unreadableRange: true };
+  }
+  const [min, max] = Number(price) <= Number(second) ? [price, second] : [second, price];
+  return { price, range: { min, max }, span };
+}
+
 function parseAction(text: string): { action: SignalAction; span: string } | undefined {
-  if (/\b(?:MOVE\s+SL\s+TO\s+BREAKEVEN|MOVE\s+SL\s+TO\s+BE|SET\s+SL\s+TO\s+BE|SL\s+(?:TO\s+)?BE|BREAKEVEN|BE\s+NOW)\b/i.test(text)) {
-    const span = text.match(/\b(?:MOVE\s+SL\s+TO\s+BREAKEVEN|MOVE\s+SL\s+TO\s+BE|SET\s+SL\s+TO\s+BE|SL\s+(?:TO\s+)?BE|BREAKEVEN|BE\s+NOW)\b/i)![0];
+  if (/\b(?:MOVE\s+SL\s+TO\s+BREAKEVEN|MOVE\s+SL\s+TO\s+BE|SET\s+SL\s+TO\s+BE|SL\s+TO\s+ENTRY|SL\s+(?:TO\s+)?BE|BREAKEVEN|BE\s+NOW)\b/i.test(text)) {
+    const span = text.match(/\b(?:MOVE\s+SL\s+TO\s+BREAKEVEN|MOVE\s+SL\s+TO\s+BE|SET\s+SL\s+TO\s+BE|SL\s+TO\s+ENTRY|SL\s+(?:TO\s+)?BE|BREAKEVEN|BE\s+NOW)\b/i)![0];
     return { action: { type: 'BREAKEVEN' }, span };
   }
 
@@ -99,7 +206,7 @@ export function parseSignal(text: string | undefined, telegramMessageId: string)
     return { ...base, warnings: ['Message has no text or caption.'] };
   }
 
-  const clean = text.trim();
+  const clean = normalizeNotation(text.trim());
   const spans: string[] = [];
 
   // Check for contradictory directions in the same message
@@ -117,63 +224,49 @@ export function parseSignal(text: string | undefined, telegramMessageId: string)
 
   // Check if message is a follow-up action / update command
   const actionResult = parseAction(clean);
-  const instrumentMatch = clean.match(/\b([A-Z]{3,8}(?:\/[A-Z]{3,8})?|[A-Z0-9._-]{2,15})\b/);
-  const potentialInstrument = instrumentMatch && knownInstruments.has(normalizeInstrument(instrumentMatch[1]))
-    ? normalizeInstrument(instrumentMatch[1])
-    : undefined;
+  const potentialInstrument = findKnownInstrument(clean);
 
-  // Pattern for entry signal: [BUY|SELL] [NOW|MARKET|LIMIT|STOP]? [INSTRUMENT]? ...
-  const entryPattern = /\b(BUY|SELL)(?:\s+(NOW|MARKET|LIMIT|STOP))?\s+([A-Z][A-Z0-9._-]{2,15})\b(?:\s*@?\s*(\d+(?:\.\d+)?))?/i;
-  const signalMatch = clean.match(entryPattern);
+  const slMatch = clean.match(new RegExp(`\\b(?:SL|S/L|STOP\\s*-?\\s*LOSS)\\s*(?:@|:|=|-|AT\\b)?\\s*${priceRegex}\\b${notDistance}`, 'i'));
+  // TP lines may number the target ("TP1: 2655") or list several ("TP 2640/2630").
+  const tpRegex = new RegExp(`\\b(?:TP|T/P|TAKE\\s*-?\\s*PROFIT)(?:[- ]?[1-9]\\b(?!\\.\\d))?\\s*(?:@|:|=|-|AT\\b)?\\s*((?:${priceRegex}\\b${notDistance}(?:\\s*[/|,]\\s*\\d+(?:\\.\\d+)?\\b${notDistance})*)|OPEN\\b)`, 'gi');
+  const tpMatches = [...clean.matchAll(tpRegex)];
 
-  if (signalMatch) {
-    const [, rawDirection, rawModifier, rawInstrument, rawEntryPrice] = signalMatch;
-    spans.push(signalMatch[0]);
+  const header = findEntryHeader(clean, Boolean(slMatch) || tpMatches.length > 0);
 
-    const direction: Direction = rawDirection.toUpperCase() as Direction;
-    const instrument = normalizeInstrument(rawInstrument);
+  if (header) {
+    const { direction, instrument, modifier } = header;
+    spans.push(header.span);
     const warnings: string[] = [];
-    const modifier = rawModifier?.toUpperCase();
-
-    // Check for range entry: e.g. BUY XAUUSD 2340-2342
-    const rangeResult = parseEntryRange(clean);
+    const value = parseEntryValue(clean, header);
+    if (value) spans.push(value.span);
     let entry: EntrySpecification;
 
-    if (modifier === 'NOW' || modifier === 'MARKET') {
-      entry = { type: 'MARKET', ...(rawEntryPrice ? { price: rawEntryPrice } : {}) };
-    } else if (modifier === 'LIMIT') {
-      entry = { type: 'LIMIT', ...(rawEntryPrice ? { price: rawEntryPrice } : {}) };
-      if (!rawEntryPrice && !rangeResult) warnings.push('Entry price or range is not specified.');
-    } else if (modifier === 'STOP') {
-      entry = { type: 'STOP', ...(rawEntryPrice ? { price: rawEntryPrice } : {}) };
-      if (!rawEntryPrice && !rangeResult) warnings.push('Entry price or range is not specified.');
-    } else if (rangeResult) {
-      entry = { type: 'RANGE', range: rangeResult.range };
-      spans.push(rangeResult.span);
-    } else if (rawEntryPrice) {
+    if (modifier === 'MARKET') {
+      // "Now" wins; a stated price is informational.
+      entry = { type: 'MARKET', ...(value ? { price: value.price } : {}) };
+    } else if (modifier) {
+      entry = { type: modifier, ...(value ? { price: value.price } : {}), ...(value?.range ? { range: value.range } : {}) };
+      if (!value) warnings.push('Entry price or range is not specified.');
+    } else if (value?.range) {
+      entry = { type: 'RANGE', range: value.range };
+    } else if (value) {
       // Price without order-type wording: the channel's entry style decides MARKET vs LIMIT
       // (entry-resolver.ts; owner decision 2026-12-21). Not a parsing defect, so no warning.
-      entry = { type: 'AT_PRICE', price: rawEntryPrice };
+      entry = { type: 'AT_PRICE', price: value.price };
     } else {
       entry = { type: 'UNKNOWN' };
       warnings.push('Entry price or range is not specified.');
     }
+    if (value?.unreadableRange) warnings.push('The entry range could not be read; only its first price is used.');
 
-    // Stop loss
-    const slMatch = clean.match(new RegExp(`\\b(?:SL|STOP\\s*LOSS)\\s*(?:@|:)?\\s*${priceRegex}\\b`, 'i'));
     const stopLoss = slMatch?.[1];
     if (slMatch) spans.push(slMatch[0]);
     if (!stopLoss) warnings.push('Stop-loss is not specified.');
 
-    // Take profits: support multiple TP targets and "OPEN"
-    const tpRegex = new RegExp(`\\b(?:TP(?:[- ]?[1-9]\\b)?|TAKE\\s*PROFIT(?:[- ]?[1-9]\\b)?)\\s*(?:@|:)?\\s*(${priceRegex}|OPEN)\\b`, 'gi');
-    const tpMatches = [...clean.matchAll(tpRegex)];
     const takeProfits: string[] = [];
     for (const match of tpMatches) {
-      if (match[1]) {
-        takeProfits.push(match[1].toUpperCase());
-        spans.push(match[0]);
-      }
+      takeProfits.push(...match[1].toUpperCase().split(/\s*[/|,]\s*/));
+      spans.push(match[0]);
     }
     if (takeProfits.length === 0) warnings.push('Take-profit is not specified.');
 

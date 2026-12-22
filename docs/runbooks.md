@@ -130,7 +130,7 @@ npm run dev:listener
 **Stopping and errors.**
 - Stop it with Ctrl+C. It finishes queued updates, marks `STOPPED` and releases the lock.
 - Disconnecting the account in the dashboard stops listening within one tick.
-- Connection problems back off from 1 s up to 5 min, and `FLOOD_WAIT` is always honoured.
+- Connection problems back off from 1 s up to 5 min, and `FLOOD_WAIT` is always honoured. The worker reconnects and recovers missed messages by itself; no restart is needed. The log shows `ingest.backoff` with a code (`ENETUNREACH`: no network; `CONNECTION_LOST`: Telegram stopped answering), then `ingest.connected`. See [listener-connection-recovery-report.md](listener-connection-recovery-report.md).
 - A revoked session (`AUTH_KEY_UNREGISTERED` and similar) sets status `ERROR` with no retries. Reconnect the account in the dashboard; the worker restarts with the new session.
 
 **Logs.** JSON lines with the event name, workspace ID, counts and error codes. They never contain message text.

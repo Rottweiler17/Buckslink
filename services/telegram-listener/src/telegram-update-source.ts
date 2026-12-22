@@ -24,6 +24,9 @@ import { Api, TelegramClient, helpers } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
 import { Raw } from 'telegram/events/Raw.js';
 import { Logger, LogLevel } from 'telegram/extensions/Logger.js';
+import { PromisedNetSockets } from 'telegram/extensions/PromisedNetSockets.js';
+import { UpdateConnectionState } from 'telegram/network/index.js';
+import { ConnectionGuard, connectionErrorCode, type SocketClass } from './connection-guard.js';
 import {
   ACCOUNT_DIFFERENCE_MAX_SLICES,
   ACCOUNT_PTS_TOTAL_LIMIT,
@@ -45,8 +48,10 @@ export interface UpdateSourceHandlers {
    * its MTProto sequence, in arrival order. Optional so simple sources need not report it.
    */
   onSequence?(mark: SequenceMark): void;
-  /** Connection-level failure (lost connection, revoked session). The worker decides on retry. */
+  /** The connection failed after start() succeeded. The worker stops this source and decides on retry. */
   onError(error: unknown): void;
+  /** A library error that did not end the connection (error class name only, never its text). */
+  onNotice?(code: string): void;
 }
 
 export interface ITelegramUpdateSource {
@@ -258,42 +263,96 @@ const stateOf = (s: { pts: number; qts: number; date: number; seq: number }): Ac
 // GramJS implementation
 // ---------------------------------------------------------------------------------------------
 
+/** Whole connect + first request. */
+export const START_TIMEOUT_MS = 45_000;
+/** One recovery request. Above floodSleepThreshold, so a short FLOOD_WAIT is still waited out. */
+export const REQUEST_TIMEOUT_MS = 90_000;
+export const CONNECT_TIMEOUT_MS = 15_000;
+const STOP_TIMEOUT_MS = 5_000;
+
+export interface GramJsUpdateSourceOptions {
+  /** Test seam: the socket implementation. */
+  socket?: SocketClass;
+  startTimeoutMs?: number;
+}
+
 export class GramJsUpdateSource implements ITelegramUpdateSource {
   private client?: TelegramClient;
+  private guard = new ConnectionGuard();
 
-  constructor(private readonly apiId: number, private readonly apiHash: string) {}
+  constructor(private readonly apiId: number, private readonly apiHash: string, private readonly options: GramJsUpdateSourceOptions = {}) {}
 
   async start(sessionString: string, handlers: UpdateSourceHandlers): Promise<void> {
+    const guard = new ConnectionGuard();
+    this.guard = guard;
     const client = new TelegramClient(new StringSession(sessionString), this.apiId, this.apiHash, {
-      connectionRetries: 5,
+      // One attempt: the worker owns retries, so each one gets backoff and gap recovery.
+      connectionRetries: 1,
       autoReconnect: true,
+      networkSocket: guard.socketClass(this.options.socket ?? PromisedNetSockets, CONNECT_TIMEOUT_MS),
       // GramJS sleeps through short FLOOD_WAITs itself; longer ones surface as errors (C7).
       floodSleepThreshold: 60,
-      // Library logs at warn+ only; BucksLink never logs message content.
-      baseLogger: new Logger(LogLevel.WARN),
+      // Library output is off: its errors arrive through onError below and are logged as codes.
+      baseLogger: new Logger(LogLevel.NONE),
     });
     this.client = client;
 
-    await client.connect();
-    // Telegram delivers updates to a connection only after it has made a request. getMe is a
-    // harmless read of the account itself; it does not change online status or read state.
-    await client.getMe();
+    let started = false;
+    let connectError: string | undefined;
+    const lost = (code: string): void => {
+      if (guard.closed) return;
+      if (started) handlers.onError(new Error(code));
+      else connectError = code;
+    };
+    // Ping timeouts, failed reconnects and receive errors. GramJS would retry some of these on its
+    // own, but silently: updates missed meanwhile would not be recovered, so the worker reconnects.
+    client.onError = async (error: Error) => {
+      const code = connectionErrorCode(error);
+      if (code) lost(code);
+      else if (!guard.closed) handlers.onNotice?.(error instanceof Error ? error.name : 'UNKNOWN_ERROR');
+    };
+
+    const connect = async (): Promise<void> => {
+      if (!(await client.connect())) throw new Error(connectError ?? 'CONNECTION_LOST');
+      // Telegram delivers updates to a connection only after it has made a request. getMe is a
+      // harmless read of the account itself; it does not change online status or read state.
+      await client.getMe();
+    };
+    await guard.run(connect(), this.options.startTimeoutMs ?? START_TIMEOUT_MS, 'START_TIMEOUT');
 
     client.addEventHandler((raw: unknown) => {
+      if (guard.closed) return;
+      if (raw instanceof UpdateConnectionState) {
+        // GramJS dropped its connection and is replacing it. It also reports a merely slow ping this
+        // way, so check that the connection is really down. Now, not later: a replacement can be up
+        // within milliseconds, and updates missed in between still need recovery.
+        if (raw.state === UpdateConnectionState.broken) lost('CONNECTION_LOST');
+        else if (raw.state === UpdateConnectionState.disconnected && !client.connected) lost('CONNECTION_LOST');
+        return;
+      }
       const mapped = mapGramJsRawUpdate(raw as GramJsUpdateLike);
       if (mapped.update) handlers.onUpdate(mapped.update);
       if (mapped.sequence) handlers.onSequence?.(mapped.sequence);
     }, new Raw({}));
+    started = true;
   }
 
   isConnected(): boolean {
-    return Boolean(this.client?.connected);
+    return !this.guard.closed && Boolean(this.client?.connected);
   }
 
   async stop(): Promise<void> {
     const client = this.client;
     this.client = undefined;
-    if (client) await client.disconnect().catch(() => {});
+    // destroy(), not disconnect(): only destroy() ends GramJS's ping loop. It does not log out.
+    const destroyed = client?.destroy();
+    this.guard.close();
+    if (destroyed) await new ConnectionGuard().run(destroyed, STOP_TIMEOUT_MS, 'STOP_TIMEOUT').catch(() => {});
+  }
+
+  /** Every recovery request has a deadline and fails at once if the connection is stopped. */
+  private request<T>(work: Promise<T>): Promise<T> {
+    return this.guard.run(work, REQUEST_TIMEOUT_MS, 'REQUEST_TIMEOUT');
   }
 
   private requireClient(): TelegramClient {
@@ -302,7 +361,7 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
   }
 
   async getUpdateState(): Promise<AccountUpdateState> {
-    const state = await this.requireClient().invoke(new Api.updates.GetState());
+    const state = await this.request(this.requireClient().invoke(new Api.updates.GetState()));
     return stateOf(state);
   }
 
@@ -327,7 +386,7 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
     // 1. Account sequence: basic groups, plus channel messages Telegram includes directly.
     for (let slice = 0; ; slice += 1) {
       requests += 1;
-      const diff = await client.invoke(new Api.updates.GetDifference({ pts: account.pts, date: account.date, qts: account.qts, ptsTotalLimit: ACCOUNT_PTS_TOTAL_LIMIT }));
+      const diff = await this.request(client.invoke(new Api.updates.GetDifference({ pts: account.pts, date: account.date, qts: account.qts, ptsTotalLimit: ACCOUNT_PTS_TOTAL_LIMIT })));
       if (diff instanceof Api.updates.DifferenceEmpty) {
         account = { ...account, date: diff.date, seq: diff.seq };
         break;
@@ -365,7 +424,7 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
       let accessHash = accessHashes.get(chatId);
       if (accessHash === undefined) {
         // Entity cache (filled from live updates); no network call when cached.
-        const input = await client.getInputEntity(helpers.returnBigInt(chatId)).catch(() => undefined);
+        const input = await this.request(client.getInputEntity(helpers.returnBigInt(chatId))).catch(() => undefined);
         if (input instanceof Api.InputPeerChannel) accessHash = input.accessHash;
       }
       if (startPts === undefined || accessHash === undefined) {
@@ -377,7 +436,7 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
       let pts: number | undefined = startPts;
       for (let page = 0; ; page += 1) {
         requests += 1;
-        const diff: Api.updates.TypeChannelDifference = await client.invoke(new Api.updates.GetChannelDifference({ channel, filter: new Api.ChannelMessagesFilterEmpty(), pts: pts as number, limit: CHANNEL_DIFFERENCE_PAGE_LIMIT }));
+        const diff: Api.updates.TypeChannelDifference = await this.request(client.invoke(new Api.updates.GetChannelDifference({ channel, filter: new Api.ChannelMessagesFilterEmpty(), pts: pts as number, limit: CHANNEL_DIFFERENCE_PAGE_LIMIT })));
         if (diff instanceof Api.updates.ChannelDifferenceEmpty) {
           pts = diff.pts;
           break;
@@ -407,6 +466,8 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
       else channelPts.set(chatId, pts);
     }
 
+    // Never report a half-finished recovery as complete: that would save a position past missed messages.
+    if (this.guard.closed) throw new Error('CONNECTION_LOST');
     return { updates, account, channelPts, lost, requests };
   }
 }

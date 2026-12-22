@@ -46,6 +46,9 @@ export const RETENTION_INTERVAL_MS = 24 * 60 * 60_000;
 /** A live-sequence hole triggers recovery at most once per this interval. */
 export const RESYNC_MIN_INTERVAL_MS = 60_000;
 
+/** The backoff only starts over once a connection has stayed up this long, so a flapping network is not hammered. */
+export const STABLE_CONNECTION_MS = 60_000;
+
 export type WorkerLogFields = Record<string, string | number | boolean>;
 
 export interface IngestionWorkerOptions {
@@ -89,6 +92,7 @@ class WorkspaceIngestor {
   private queue: Promise<void> = Promise.resolve();
   private attempt = 0;
   private retryAt = 0;
+  private connectedAt = 0;
   private readonly drops = new DropCounters();
   private readonly tracker = new SequenceTracker();
   /** While true, live events are held (recovery in progress). */
@@ -189,11 +193,12 @@ class WorkspaceIngestor {
       await source.start(sessionString, {
         onUpdate: (update) => this.receive({ update }),
         onSequence: (mark) => this.receive({ mark }),
-        onError: (error) => { void this.handleSourceError(error); },
+        onError: (error) => { if (this.source === source) void this.handleSourceError(error); },
+        onNotice: (code) => this.opts.log('ingest.source_notice', { workspaceId: this.workspaceId, code }),
       });
       await this.recover('start');
       if (this.source !== source) return; // failed during recovery
-      this.attempt = 0;
+      this.connectedAt = this.opts.now();
       this.status = 'RUNNING';
       this.errorCode = undefined;
       this.lastAliveAt = this.opts.now();
@@ -201,6 +206,7 @@ class WorkspaceIngestor {
       this.opts.log('ingest.connected', { workspaceId: this.workspaceId, allowlistedChats: this.allowlist.size });
     } catch (error) {
       this.releaseHeld();
+      if (this.source !== source) return; // already handled through onError
       await this.handleSourceError(error);
     }
   }
@@ -320,6 +326,10 @@ class WorkspaceIngestor {
 
   private async handleSourceError(error: unknown): Promise<void> {
     const code = extractTelegramErrorCode(error) ?? (error instanceof Error ? error.name : 'UNKNOWN_ERROR');
+    // Leave RUNNING before the first await, so a tick meanwhile cannot treat this source as healthy.
+    this.status = 'BACKOFF';
+    this.errorCode = code;
+    this.retryAt = Number.POSITIVE_INFINITY;
     await this.stopSource();
     if (FATAL_SESSION_CODES.has(code)) {
       await this.fail(code, true);
@@ -331,8 +341,6 @@ class WorkspaceIngestor {
     const delay = Math.max(jittered, floodSeconds ? Number(floodSeconds) * 1000 : 0);
     this.attempt += 1;
     this.retryAt = this.opts.now() + delay;
-    this.status = 'BACKOFF';
-    this.errorCode = code;
     await this.setStatus('BACKOFF', code);
     this.opts.log('ingest.backoff', { workspaceId: this.workspaceId, code, delayMs: delay, attempt: this.attempt });
   }
@@ -356,15 +364,19 @@ class WorkspaceIngestor {
       return;
     }
     if (this.status === 'RUNNING') {
+      const source = this.source;
+      if (this.opts.now() - this.connectedAt >= STABLE_CONNECTION_MS) this.attempt = 0;
       await this.refreshAllowlist();
       await this.persistState();
+      if (this.source !== source) return; // the connection failed meanwhile: handleSourceError owns the status
       this.lastAliveAt = this.opts.now();
       if (this.tracker.hasGap && this.opts.now() - this.lastResyncAt >= RESYNC_MIN_INTERVAL_MS) {
         try {
           await this.recover('resync');
+          if (this.source !== source) return;
           this.status = 'RUNNING';
         } catch (error) {
-          await this.handleSourceError(error);
+          if (this.source === source) await this.handleSourceError(error);
           return;
         }
       }

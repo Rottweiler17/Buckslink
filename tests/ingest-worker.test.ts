@@ -296,6 +296,7 @@ test('listen-only guard (C3, C6, C4): ingestion code references no forbidden Tel
     'services/telegram-listener/src/ingest-worker.ts',
     'services/telegram-listener/src/ingest-normalizer.ts',
     'services/telegram-listener/src/ingest-catchup.ts',
+    'services/telegram-listener/src/connection-guard.ts',
     'services/telegram-listener/src/worker.ts',
   ];
   // Read receipts / online status / typing (C3); send, forward, react, join, leave, invite, delete (C6);
@@ -313,7 +314,7 @@ test('listen-only guard (C3, C6, C4): ingestion code references no forbidden Tel
 test('recovery guard (ADR-003 §5): update-state recovery calls appear only in the update source, and are capped', async () => {
   const strip = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   const recovery = /\b(GetDifference|GetChannelDifference|GetState)\b/;
-  for (const file of ['ingest-worker.ts', 'ingest-normalizer.ts', 'ingest-catchup.ts', 'worker.ts', 'retention.ts']) {
+  for (const file of ['ingest-worker.ts', 'ingest-normalizer.ts', 'ingest-catchup.ts', 'connection-guard.ts', 'worker.ts', 'retention.ts']) {
     const code = strip(await readFile(resolve(process.cwd(), 'services/telegram-listener/src', file), 'utf8'));
     assert.equal(code.match(recovery), null, `${file} must not call Telegram recovery APIs directly`);
   }

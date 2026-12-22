@@ -81,7 +81,7 @@ export class GramJsTelegramClientAdapter implements ITelegramClientAdapter {
       }
       throw err;
     } finally {
-      await client.disconnect().catch(() => {});
+      await client.destroy().catch(() => {}); // not disconnect(): that leaves GramJS's ping loop running
     }
   }
 
@@ -145,7 +145,7 @@ export class GramJsTelegramClientAdapter implements ITelegramClientAdapter {
       }
       throw err;
     } finally {
-      await client.disconnect().catch(() => {});
+      await client.destroy().catch(() => {}); // not disconnect(): that leaves GramJS's ping loop running
     }
   }
 
@@ -203,7 +203,7 @@ export class GramJsTelegramClientAdapter implements ITelegramClientAdapter {
       }
       throw err;
     } finally {
-      await client.disconnect().catch(() => {});
+      await client.destroy().catch(() => {}); // not disconnect(): that leaves GramJS's ping loop running
     }
   }
 
@@ -215,7 +215,7 @@ export class GramJsTelegramClientAdapter implements ITelegramClientAdapter {
     } catch {
       // Best-effort logout; ignore if already logged out or revoked
     } finally {
-      await client.disconnect().catch(() => {});
+      await client.destroy().catch(() => {}); // not disconnect(): that leaves GramJS's ping loop running
     }
   }
 }
