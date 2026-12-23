@@ -32,12 +32,14 @@ import {
   ACCOUNT_PTS_TOTAL_LIMIT,
   CHANNEL_DIFFERENCE_MAX_PAGES,
   CHANNEL_DIFFERENCE_PAGE_LIMIT,
+  NEW_CHANNEL_LOOKBACK,
   type AccountUpdateState,
   type LostRange,
   type MissedUpdatesRequest,
   type MissedUpdatesResult,
   type SequenceMark,
 } from './ingest-catchup.js';
+import { extractTelegramErrorCode } from '../../api/src/telegram-errors.js';
 import { toMarkedChatId, type MediaKind, type RawDeleteUpdate, type RawMessageUpdate, type RawTelegramUpdate } from './ingest-normalizer.js';
 
 export interface UpdateSourceHandlers {
@@ -419,7 +421,21 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
     const channels = new Set<string>([...tooLong.keys(), ...(request.recheckChannelIds ?? [])]);
     for (const chatId of channels) {
       if (!request.allowlistedChannelIds.has(chatId)) continue; // never fetch anything for other chats
-      const startPts = request.channelPts.get(chatId) ?? tooLong.get(chatId);
+      const known = request.channelPts.get(chatId);
+      const reported = tooLong.get(chatId);
+      // `reported` is the channel's current position: starting there would skip everything missed.
+      const since = known === undefined ? request.recoverSince?.get(chatId) : undefined;
+      const startPts = known ?? (reported !== undefined && since !== undefined ? Math.max(1, reported - NEW_CHANNEL_LOOKBACK) : undefined);
+      // True once the look-back is known to reach the moment listening stopped.
+      let reachedSince = since === undefined || startPts === 1;
+      const collect = (found: readonly RawTelegramUpdate[]): void => {
+        if (since === undefined) {
+          updates.push(...found);
+          return;
+        }
+        if (found.some((u) => u.type === 'new' && u.date <= since)) reachedSince = true;
+        updates.push(...found.filter((u) => u.type === 'delete' || u.date > since));
+      };
       const channelId = chatId.slice(4); // strip "-100"
       let accessHash = accessHashes.get(chatId);
       if (accessHash === undefined) {
@@ -436,7 +452,16 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
       let pts: number | undefined = startPts;
       for (let page = 0; ; page += 1) {
         requests += 1;
-        const diff: Api.updates.TypeChannelDifference = await this.request(client.invoke(new Api.updates.GetChannelDifference({ channel, filter: new Api.ChannelMessagesFilterEmpty(), pts: pts as number, limit: CHANNEL_DIFFERENCE_PAGE_LIMIT })));
+        let diff: Api.updates.TypeChannelDifference;
+        try {
+          diff = await this.request(client.invoke(new Api.updates.GetChannelDifference({ channel, filter: new Api.ChannelMessagesFilterEmpty(), pts: pts as number, limit: CHANNEL_DIFFERENCE_PAGE_LIMIT })));
+        } catch (error) {
+          // A look-back position is our own guess. If Telegram refuses it, retrying cannot help.
+          if (since === undefined || !/^(PERSISTENT_TIMESTAMP_|CHANNEL_)/.test(extractTelegramErrorCode(error) ?? '')) throw error;
+          reachedSince = false;
+          pts = reported;
+          break;
+        }
         if (diff instanceof Api.updates.ChannelDifferenceEmpty) {
           pts = diff.pts;
           break;
@@ -444,24 +469,27 @@ export class GramJsUpdateSource implements ITelegramUpdateSource {
         if (diff instanceof Api.updates.ChannelDifferenceTooLong) {
           // More than one page behind: Telegram returns its latest messages and a new position.
           lost.push({ chatId, reason: 'UPDATE_STATE_LOST' });
+          reachedSince = true; // the gap is already recorded
           const page2 = mapDifferencePage(diff.messages as unknown as GramJsMessageLike[], []);
-          updates.push(...page2.updates);
+          collect(page2.updates);
           const dialogPts = (diff.dialog as unknown as { pts?: number }).pts;
           if (typeof dialogPts === 'number') pts = dialogPts;
           break;
         }
         const mapped = mapDifferencePage(diff.newMessages as unknown as GramJsMessageLike[], diff.otherUpdates as unknown as GramJsUpdateLike[]);
-        updates.push(...mapped.updates);
+        collect(mapped.updates);
         pts = diff.pts;
         if (diff.final) break;
         if (page + 1 >= CHANNEL_DIFFERENCE_MAX_PAGES) {
           // 500-message cap reached: the rest is skipped. Forget the position so the next live update
           // re-adopts it, instead of a later recheck paging on past the cap.
           lost.push({ chatId, reason: 'CATCHUP_COUNT_LIMIT' });
+          reachedSince = true;
           pts = undefined;
           break;
         }
       }
+      if (!reachedSince) lost.push({ chatId, reason: 'UPDATE_STATE_LOST' });
       if (pts === undefined) channelPts.delete(chatId);
       else channelPts.set(chatId, pts);
     }

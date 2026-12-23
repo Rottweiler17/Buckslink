@@ -23,6 +23,11 @@ export const CATCHUP_MAX_PER_CHAT = 500;
 export const ACCOUNT_DIFFERENCE_MAX_SLICES = 10;
 export const CHANNEL_DIFFERENCE_PAGE_LIMIT = 100;
 export const CHANNEL_DIFFERENCE_MAX_PAGES = 5; // 5 x 100 = the 500-per-chat cap
+/**
+ * A channel that never posted while the listener ran has no stored position. Telegram then reports only
+ * its current one, so recovery looks back this many updates from there. One page less than the cap above.
+ */
+export const NEW_CHANNEL_LOOKBACK = 400;
 /** Server-side cap: a larger account backlog is answered with "too long" instead of data. */
 export const ACCOUNT_PTS_TOTAL_LIMIT = 5_000;
 
@@ -53,6 +58,11 @@ export interface MissedUpdatesRequest {
   allowlistedChannelIds: ReadonlySet<string>;
   /** Allowlisted channels with a hole seen in live updates: checked even if Telegram does not flag them. */
   recheckChannelIds?: ReadonlySet<string>;
+  /**
+   * Allowlisted channels without a stored position, and since when (Unix seconds) their messages may be
+   * kept: when listening stopped, or when the channel was enabled if that was later (C4: no backfill).
+   */
+  recoverSince?: ReadonlyMap<string, number>;
 }
 
 export interface MissedUpdatesResult {

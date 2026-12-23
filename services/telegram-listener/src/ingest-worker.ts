@@ -248,10 +248,19 @@ class WorkspaceIngestor {
       } else {
         const allowlistedChannelIds = new Set(this.enabledSources().map((s) => s.telegramChatId.trim()).filter((id) => id.startsWith('-100')));
         const recheck = trigger === 'resync' ? new Set(this.tracker.frozenChannels()) : undefined;
+        const recoverSince = new Map<string, number>();
+        for (const s of this.enabledSources()) {
+          const chatId = s.telegramChatId.trim();
+          // `base.date`, not the heartbeat: a sleeping PC can wake for a moment and beat without hearing anything.
+          if (allowlistedChannelIds.has(chatId) && !storedChannels.has(chatId)) {
+            recoverSince.set(chatId, Math.max(base.date, Math.floor(new Date(s.updatedAt).getTime() / 1000)));
+          }
+        }
         const result = await source.fetchMissedUpdates({
           account: base,
           channelPts: storedChannels,
           allowlistedChannelIds,
+          recoverSince,
           ...(recheck ? { recheckChannelIds: recheck } : {}),
         });
         const bounded = boundCatchUp(result.updates, { nowMs: now, allowlist: this.allowlist });
@@ -263,7 +272,10 @@ class WorkspaceIngestor {
           skipped += range.count;
           await this.recordGaps(range.reason, range.fromDate * 1000, range.toDate * 1000, range.chatId, range.count);
         }
-        for (const lost of result.lost) await this.recordGaps(lost.reason, fromMs, now, lost.chatId);
+        for (const lost of result.lost) {
+          const since = lost.chatId ? recoverSince.get(lost.chatId) : undefined;
+          await this.recordGaps(lost.reason, since !== undefined ? since * 1000 : fromMs, now, lost.chatId);
+        }
         this.stats.catchUpRecovered += bounded.keptMessages;
         this.stats.catchUpSkipped += skipped;
 

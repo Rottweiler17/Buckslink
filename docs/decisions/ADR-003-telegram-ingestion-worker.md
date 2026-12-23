@@ -144,7 +144,7 @@ The owner ran the live test on their real account, and all checks passed, includ
 * GramJS 2.26.22 has no working catch-up (`catchUp()` is an empty TODO), so BucksLink calls the MTProto recovery methods itself, only from the update source:
   * `updates.getState`: the current position, on first start or when a position is lost;
   * `updates.getDifference`: missed account updates, at most 10 slices, with `pts_total_limit` 5000;
-  * `updates.getChannelDifference`: missed updates of one **allowlisted** channel, only when Telegram reports it as too far behind (`updateChannelTooLong`) or a live hole was seen; at most 5 pages of 100.
+  * `updates.getChannelDifference`: missed updates of one **allowlisted** channel, only when Telegram reports it as too far behind (`updateChannelTooLong`) or a live hole was seen; at most 5 pages of 100. A channel without a saved position is read from up to 400 updates before its current one, keeping only messages posted after listening stopped (or after it was enabled); see [new-channel-recovery-report.md](../new-channel-recovery-report.md).
 * Live updates are received as raw updates (one `Raw` handler instead of three message events) because only those carry `pts` / `pts_count`.
 * The worker holds live updates while recovering, applies the 24 h / 500-per-chat bound (earliest first, contiguous from the stop point), records the rest as gaps, then processes the held updates in order.
 * The saved position only advances after the updates before it were processed, and never past a hole.

@@ -10,6 +10,7 @@ When the ingestion worker restarts or reconnects, it recovers messages it missed
 | First start of an account | Saves the current Telegram update position. Fetches nothing (no history backfill, terms review C4). |
 | Down for 24 h or less | Fetches missed updates from the saved position. Keeps at most **24 h** and **500 new messages per chat** from **allowlisted, enabled** chats. Everything else is a gap record with the count skipped. |
 | Down for more than 24 h | Fetches nothing. The whole period becomes a `CATCHUP_TIME_LIMIT` gap per enabled chat. *(Owner to confirm, see below.)* |
+| Enabled channel without a saved position (added 2026-12-23) | Looks back up to 400 updates and keeps messages posted after listening stopped. See [new-channel-recovery-report.md](new-channel-recovery-report.md). |
 | Telegram says the backlog is "too long" | `UPDATE_STATE_LOST` gap. Messages Telegram still returns are bounded as above; the worker then resumes from now. |
 | A live update is missed while running | The same bounded recovery runs, at most once per minute. |
 | Telegram error during recovery (e.g. `FLOOD_WAIT`) | Normal backoff. The saved position does not move, so the retry starts from the same place. |

@@ -346,3 +346,39 @@ test('recovery: a hole in the live sequence triggers a bounded resync, at most o
   assert.equal(worker.status(WS)?.status, 'RUNNING');
   await worker.stop();
 });
+
+test('recovery: channels without a saved position are recovered from when listening stopped, or when they were enabled', async () => {
+  const h = await harness();
+  const LATER = '-1009990000002';
+  const first = h.makeWorker();
+  await first.reconcile();
+  await first.stop();
+  const stoppedAt = Math.floor(h.clock.now / 1000);
+  const before = (await h.repository.listSources(100, WS)).find((s) => s.telegramChatId === CHANNEL)!;
+  before.updatedAt = new Date((stoppedAt - HOUR) * 1000).toISOString();
+
+  await h.repository.upsertSource({ telegramChatId: LATER, displayTitle: 'Enabled during downtime', enabled: true }, WS);
+  const later = (await h.repository.listSources(100, WS)).find((s) => s.telegramChatId === LATER)!;
+  later.updatedAt = new Date((stoppedAt + 300) * 1000).toISOString();
+  h.clock.now += 9 * HOUR * 1000;
+  h.onSource((source) => {
+    source.fetchImpl = async (request) => ({ updates: [], account: request.account, channelPts: new Map(), lost: [{ chatId: LATER, reason: 'UPDATE_STATE_LOST' }], requests: 2 });
+  });
+  const second = h.makeWorker();
+  await second.reconcile();
+  const since = h.sources[1].fetchRequests[0].recoverSince!;
+  assert.deepEqual([...since], [[CHANNEL, stoppedAt], [LATER, stoppedAt + 300]], 'groups need no channel position');
+  assert.equal(h.repository.ingestGaps.length, 1);
+  assert.equal(h.repository.ingestGaps[0].gapFrom, new Date((stoppedAt + 300) * 1000).toISOString());
+  await second.stop();
+
+  // Once a position is saved, it is used instead.
+  const id = (await h.repository.listSources(100, WS)).find((s) => s.telegramChatId === CHANNEL)!.id;
+  await h.repository.saveIngestChannelPts(id, 700);
+  h.clock.now += HOUR * 1000;
+  const third = h.makeWorker();
+  await third.reconcile();
+  assert.deepEqual([...h.sources[2].fetchRequests[0].recoverSince!.keys()], [LATER]);
+  assert.equal(h.sources[2].fetchRequests[0].channelPts.get(CHANNEL), 700);
+  await third.stop();
+});
